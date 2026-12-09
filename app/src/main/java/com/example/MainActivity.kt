@@ -1,0 +1,44 @@
+package com.example
+
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import com.example.player.SonaraPlaybackService
+import com.example.ui.navigation.SonaraApp
+
+class MainActivity : AppCompatActivity() {
+
+    private var openNowPlayingTrigger by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleLaunchIntent(intent)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        setContent {
+            SonaraApp(openNowPlayingTrigger = openNowPlayingTrigger)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(SonaraPlaybackService.EXTRA_OPEN_NOW_PLAYING, false) == true) {
+            openNowPlayingTrigger += 1
+            intent.removeExtra(SonaraPlaybackService.EXTRA_OPEN_NOW_PLAYING)
+        }
+    }
+}

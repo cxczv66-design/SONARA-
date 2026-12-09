@@ -1,0 +1,6 @@
+{
+  "name": "SONARA",
+  "description": "Flagship Android music streaming app with dual-tone frosted crystal glassmorphism UI and bilingual English/Arabic RTL support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

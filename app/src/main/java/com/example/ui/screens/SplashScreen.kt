@@ -1,0 +1,150 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.ui.components.SonaraLogoEmblem
+import com.example.ui.theme.SonaraCyanGlow
+import com.example.ui.theme.SonaraElectricBlue
+import com.example.ui.theme.SonaraTextPrimary
+import kotlinx.coroutines.delay
+
+@Composable
+fun SplashScreen(
+    onFinished: () -> Unit
+) {
+    LaunchedEffect(Unit) {
+        delay(1850L)
+        onFinished()
+    }
+
+    val transition = rememberInfiniteTransition(label = "splash_dots")
+    val dotOffsets = List(4) { idx ->
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = -14f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = 520,
+                    delayMillis = idx * 120,
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dot_$idx"
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Blurred headphone listener silhouette behind frosted glass
+        Image(
+            painter = painterResource(id = R.drawable.art_splash_listener),
+            contentDescription = stringResource(R.string.cd_splash_listener),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(0.92f)
+                .height(410.dp)
+                .padding(bottom = 24.dp)
+                .alpha(0.92f)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(modifier = Modifier.height(64.dp))
+
+            SonaraLogoEmblem(
+                size = 168.dp,
+                glowIntensity = 1.2f
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            Text(
+                text = stringResource(R.string.brand_sonara),
+                style = MaterialTheme.typography.displayLarge.copy(
+                    fontSize = 34.sp,
+                    letterSpacing = 9.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = SonaraTextPrimary
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // 4 animated bouncing electric-blue loading dots
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 44.dp)
+            ) {
+                dotOffsets.forEach { offsetState ->
+                    Box(
+                        modifier = Modifier
+                            .offset(y = offsetState.value.dp)
+                            .size(13.dp)
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = CircleShape,
+                                ambientColor = SonaraElectricBlue,
+                                spotColor = SonaraElectricBlue
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(SonaraCyanGlow, SonaraElectricBlue)
+                                )
+                            )
+                    )
+                }
+            }
+        }
+    }
+}

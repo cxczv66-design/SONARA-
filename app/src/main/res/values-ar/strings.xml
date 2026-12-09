@@ -1,0 +1,166 @@
+<resources>
+    <string name="app_name">SONARA</string>
+    <string name="brand_sonara">SONARA</string>
+
+    <!-- Welcome -->
+    <string name="language_toggle_label">العربية / EN</string>
+    <string name="welcome_headline">اشعر بكل\nتردد صوتي</string>
+    <string name="welcome_subtitle">استمع إلى عالمك بنقاء عميق.</string>
+    <string name="welcome_headline_2">صدى مكاني\nنقي</string>
+    <string name="welcome_subtitle_2">صوتيات استوديو مصممة خصيصاً لأذنيك.</string>
+    <string name="welcome_headline_3">دائماً على\nإيقاعك</string>
+    <string name="welcome_subtitle_3">تشغيل سلس دون إنترنت أينما كنت.</string>
+    <string name="welcome_get_started">ابدأ الآن</string>
+    <string name="welcome_continue_google">المتابعة باستخدام Google</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_search">بحث</string>
+    <string name="nav_library">المكتبة</string>
+
+    <!-- Home -->
+    <string name="mood_all">الكل</string>
+    <string name="mood_chill">استرخاء</string>
+    <string name="mood_focus">تركيز</string>
+    <string name="mood_night_drive">قيادة ليلية</string>
+    <string name="home_jump_back_in">عد للاستماع</string>
+    <string name="action_see_all">عرض الكل</string>
+    <string name="action_reset">إعادة ضبط</string>
+
+    <!-- Search -->
+    <string name="search_title">بحث</string>
+    <string name="search_hint">ابحث عن أغاني، فنانين، ألبومات…</string>
+    <string name="search_recent_searches">عمليات البحث الأخيرة</string>
+    <string name="search_browse_categories">تصفح الفئات</string>
+    <string name="search_no_results">لم يتم العثور على مقطوعات مطابقة.</string>
+    <string name="voice_search_prompt">اختر عبارة للبحث الصوتي</string>
+
+    <!-- Library -->
+    <string name="library_title">المكتبة</string>
+    <string name="library_playlists">قوائم التشغيل</string>
+    <string name="library_artists">الفنانون</string>
+    <string name="library_albums">الألبومات</string>
+    <string name="library_downloads">التنزيلات</string>
+    <string name="library_liked_songs">الأغاني المعجب بها</string>
+    <string name="library_songs_count">%1$d أغنية</string>
+    <string name="library_tracks_count">%1$d مقطوعة</string>
+    <string name="dialog_create_playlist_title">قائمة تشغيل جديدة</string>
+    <string name="dialog_create_playlist_hint">اسم قائمة التشغيل</string>
+    <string name="playlist_created_toast">تم إنشاء قائمة \"%1$s\"</string>
+    <string name="action_create">إنشاء</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_ok">حسناً</string>
+
+    <!-- Now Playing -->
+    <string name="now_playing_header">يُشغّل الآن</string>
+    <string name="now_playing_devices">الأجهزة</string>
+    <string name="now_playing_share">مشاركة</string>
+    <string name="now_playing_queue">القائمة</string>
+    <string name="devices_sheet_title">الاتصال بجهاز</string>
+    <string name="now_playing_view_artist">الانتقال إلى الفنان</string>
+    <string name="now_playing_open_queue">عرض قائمة الانتظار</string>
+
+    <!-- Artist -->
+    <string name="artist_follow">متابعة</string>
+    <string name="artist_following">تتابعه</string>
+    <string name="artist_popular">الأكثر شهرة</string>
+    <string name="artist_albums">الألبومات</string>
+    <string name="artist_album_meta">%1$d • %2$d أغنية</string>
+
+    <!-- Queue -->
+    <string name="queue_title">التالي</string>
+    <string name="queue_clear">مسح</string>
+    <string name="queue_next_in_queue">التالي في القائمة</string>
+    <string name="queue_from_source">من: %1$s</string>
+    <string name="queue_empty_hint">القائمة فارغة. اختر مقطوعة لإضافتها هنا.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="settings_profile_name">أليكس ميرسر</string>
+    <string name="settings_section_playback">التشغيل والصوت</string>
+    <string name="settings_audio_quality">جودة الصوت</string>
+    <string name="settings_gapless_playback">تشغيل بدون فواصل</string>
+    <string name="settings_equalizer">معادل الصوت</string>
+    <string name="settings_section_preferences">التفضيلات والتخزين</string>
+    <string name="settings_language">اللغة</string>
+    <string name="settings_language_value">العربية / English</string>
+    <string name="settings_downloads_storage">التنزيلات والتخزين</string>
+    <string name="settings_notifications">الإشعارات</string>
+    <string name="settings_about_sonara">حول SONARA</string>
+    <string name="settings_about_body">SONARA الإصدار %1$s (البناء %2$d)\nواجهة بث موسيقي بتصميم زجاجي مصقول ثنائي الإضاءة.</string>
+    <string name="settings_log_out">تسجيل الخروج</string>
+    <string name="settings_logout_confirm">هل تريد العودة إلى شاشة الترحيب؟</string>
+    <string name="quality_low">منخفضة</string>
+    <string name="quality_normal">عادية</string>
+    <string name="quality_high">عالية</string>
+    <string name="quality_lossless">بدون فقدان</string>
+
+    <!-- Downloads -->
+    <string name="downloads_summary_format">%1$d مقطوعة • %2$d م.ب</string>
+    <string name="downloads_offline_ready">جاهز دون إنترنت</string>
+    <string name="downloads_songs">الأغاني</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_back">رجوع</string>
+    <string name="cd_collapse">طي</string>
+    <string name="cd_more_options">خيارات إضافية</string>
+    <string name="cd_profile_avatar">الملف الشخصي</string>
+    <string name="cd_play">تشغيل</string>
+    <string name="cd_pause">إيقاف مؤقت</string>
+    <string name="cd_next">المقطوعة التالية</string>
+    <string name="cd_previous">المقطوعة السابقة</string>
+    <string name="cd_shuffle">تشغيل عشوائي</string>
+    <string name="cd_repeat">تكرار</string>
+    <string name="cd_devices">الأجهزة الصوتية</string>
+    <string name="cd_like_track">إعجاب بالمقطوعة</string>
+    <string name="cd_like_collection">إعجاب بالمجموعة</string>
+    <string name="cd_download_collection">تنزيل المجموعة</string>
+    <string name="cd_create_playlist">إنشاء قائمة تشغيل</string>
+    <string name="cd_voice_search">البحث الصوتي</string>
+    <string name="cd_clear_search">مسح البحث</string>
+    <string name="cd_verified_artist">فنان موثق</string>
+    <string name="cd_reorder_handle">اسحب لإعادة الترتيب</string>
+    <string name="cd_downloaded">تم التنزيل</string>
+    <string name="cd_splash_listener">ظل مستمع SONARA</string>
+    <string name="cd_welcome_listener">مستمع مندمج مع الموسيقى</string>
+
+    <!-- System Integration, Auth, Local Audio & Equalizer -->
+    <string name="notification_channel_playback">تشغيل SONARA</string>
+    <string name="google_signin_config_missing">أضف معرّف عميل الويب لتفعيل Google، أو اضغط ابدأ الآن للاستماع كضيف.</string>
+    <string name="google_signin_no_account">لا يوجد حساب Google على هذا الجهاز. يمكنك الضغط على ابدأ الآن كضيف.</string>
+    <string name="google_signin_unexpected_credential">نوع بيانات الاعتماد غير مدعوم.</string>
+    <string name="google_signin_failed">تعذّر تسجيل الدخول عبر Google. يرجى المحاولة مجدداً.</string>
+    <string name="library_device_audio">صوتيات الجهاز</string>
+    <string name="downloads_device_local">على الجهاز</string>
+    <string name="device_audio_permission_title">تشغيل الملفات الصوتية المحفوظة على جهازك</string>
+    <string name="device_audio_permission_action">السماح بالصوتيات</string>
+    <string name="device_audio_empty">لم يتم العثور على ملفات صوتية محلية على هذا الجهاز.</string>
+    <string name="download_started_toast">جارٍ تنزيل %1$s للتشغيل دون إنترنت</string>
+    <string name="download_delete">إزالة التنزيل</string>
+    <string name="download_retry">إعادة التنزيل</string>
+    <string name="queue_remove">إزالة من القائمة</string>
+    <string name="eq_enable_label">معادل الصوت الفعلي</string>
+    <string name="eq_device_unsupported">يتفعّل معادل الصوت الفعلي تلقائياً أثناء تشغيل الصوت</string>
+    <string name="guest_mode_badge">مستمع ضيف</string>
+
+    <!-- التحديث التلقائي داخل التطبيق -->
+    <string name="update_title">يتوفر تحديث جديد</string>
+    <string name="update_downloading_title">جارٍ تنزيل التحديث</string>
+    <string name="update_ready_title">التحديث جاهز للتثبيت</string>
+    <string name="update_permission_title">السماح بتثبيت التطبيقات</string>
+    <string name="update_permission_body">يتطلب أندرويد الإذن لتثبيت تحديثات SONARA مباشرة. ستبقى قوائم التشغيل والتنزيلات والإعدادات محفوظة بالكامل.</string>
+    <string name="update_whats_new">ما الجديد</string>
+    <string name="update_version_pill">v%1$s</string>
+    <string name="update_action_later">لاحقاً</string>
+    <string name="update_action_update">تحديث</string>
+    <string name="update_action_allow_installs">السماح بالتثبيت</string>
+    <string name="update_action_install">تثبيت الآن</string>
+    <string name="update_action_retry">إعادة المحاولة</string>
+    <string name="update_action_check_now">التحقق من التحديثات</string>
+    <string name="update_progress_percent">%1$d%%</string>
+    <string name="update_progress_bytes">%1$.1f / %2$.1f م.ب</string>
+    <string name="update_checking">جارٍ التحقق من التحديثات…</string>
+    <string name="update_up_to_date">أنت تستخدم أحدث إصدار من SONARA.</string>
+    <string name="update_check_failed">تعذّر التحقق من التحديثات حالياً.</string>
+    <string name="update_download_failed">فشل تنزيل التحديث. يرجى التحقق من الاتصال وإعادة المحاولة.</string>
+</resources>

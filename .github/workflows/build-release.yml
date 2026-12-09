@@ -1,0 +1,202 @@
+name: Build & Release Signed SONARA APK
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'version.json'
+      - '**.md'
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version name (e.g. 1.0.2). Leave blank to auto-increment patch version.'
+        required: false
+        type: string
+      release_notes:
+        description: 'Release changelog shown in GitHub Release and in-app updater.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode permanent release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::Missing KEYSTORE_BASE64 secret. Follow GITHUB_RELEASE_SETUP.md to add your permanent keystore secrets."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          ALIAS="${KEY_ALIAS:-upload}"
+          if [ "$ALIAS" != "upload" ]; then
+            echo "::warning::app/build.gradle.kts expects keyAlias 'upload', got '$ALIAS'. Ensuring keystore contains 'upload' or matching alias."
+          fi
+          echo "Release Keystore SHA Fingerprints:"
+          keytool -list -v -keystore app/release.keystore -alias "$ALIAS" -storepass "$KEYSTORE_PASSWORD" | grep -E 'Alias name:|SHA1:|SHA256:'
+
+      - name: Compute strict ascending versionCode and versionName
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          with open("version.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+
+          prev_code = int(data.get("versionCode", 1))
+          run_num = int(os.environ.get("RUN_NUMBER", "1"))
+          new_code = max(prev_code + 1, run_num)
+
+          input_ver = os.environ.get("INPUT_VERSION_NAME", "").strip().lstrip("v")
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          prev_name = str(data.get("versionName", "1.0.0")).strip().lstrip("v")
+
+          if input_ver:
+              new_name = input_ver
+          elif ref_type == "tag" and ref_name.startswith("v"):
+              new_name = ref_name[1:]
+          else:
+              parts = prev_name.split(".")
+              if len(parts) >= 3 and parts[-1].isdigit():
+                  parts[-1] = str(int(parts[-1]) + 1)
+                  new_name = ".".join(parts)
+              elif len(parts) == 2 and parts[-1].isdigit():
+                  new_name = f"{parts[0]}.{parts[1]}.{new_code}"
+              else:
+                  new_name = f"1.0.{new_code}"
+
+          notes = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
+          if not notes:
+              commit_first_line = os.environ.get("COMMIT_MSG", "").splitlines()[0] if os.environ.get("COMMIT_MSG") else ""
+              notes = commit_first_line.strip() or f"SONARA v{new_name} release with stability and playback improvements."
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_code={new_code}\n")
+              out.write(f"version_name={new_name}\n")
+              out.write("release_notes<<EOF\n")
+              out.write(f"{notes}\n")
+              out.write("EOF\n")
+          PY
+
+      - name: Resolve UPDATE_CHECK_URL for release build
+        id: update_url
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          PROP_URL=$(grep -E '^SONARA_UPDATE_CHECK_URL=' gradle.properties | cut -d'=' -f2- | tr -d '\r')
+          if [ -z "$PROP_URL" ] || echo "$PROP_URL" | grep -q "YOUR_GITHUB_USERNAME"; then
+            FINAL_URL="https://raw.githubusercontent.com/${REPO}/main/version.json"
+          else
+            FINAL_URL="$PROP_URL"
+          fi
+          echo "url=$FINAL_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/app/release.keystore
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -PversionCode=${{ steps.version.outputs.version_code }} \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PSONARA_UPDATE_CHECK_URL="${{ steps.update_url.outputs.url }}"
+
+      - name: Verify APK signature and prepare artifact
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK was not produced at $APK_PATH"
+            exit 1
+          fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          fi
+          cp "$APK_PATH" "SONARA-v${{ steps.version.outputs.version_name }}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version_name }}
+          name: SONARA v${{ steps.version.outputs.version_name }}
+          body: ${{ steps.version.outputs.release_notes }}
+          files: SONARA-v${{ steps.version.outputs.version_name }}.apk
+          make_latest: true
+
+      - name: Update version.json and push to main
+        env:
+          NEW_CODE: ${{ steps.version.outputs.version_code }}
+          NEW_NAME: ${{ steps.version.outputs.version_name }}
+          RELEASE_NOTES: ${{ steps.version.outputs.release_notes }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          ver_code = int(os.environ["NEW_CODE"])
+          ver_name = os.environ["NEW_NAME"]
+          repo = os.environ["REPO"]
+          notes = os.environ["RELEASE_NOTES"].strip()
+
+          payload = {
+              "versionCode": ver_code,
+              "versionName": ver_name,
+              "apkUrl": f"https://github.com/{repo}/releases/download/v{ver_name}/SONARA-v{ver_name}.apk",
+              "changelog": notes
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update version.json to v${NEW_NAME} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Cleanup sensitive keystore files
+        if: always()
+        run: |
+          rm -f app/release.keystore SONARA-v*.apk

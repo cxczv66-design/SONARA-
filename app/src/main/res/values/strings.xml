@@ -1,0 +1,167 @@
+<resources>
+    <string name="app_name">SONARA</string>
+    <string name="brand_sonara">SONARA</string>
+
+    <!-- Welcome -->
+    <string name="language_toggle_label">EN / العربية</string>
+    <string name="welcome_headline">Feel Every\nFrequency</string>
+    <string name="welcome_subtitle">Stream your world in deep clarity.</string>
+    <string name="welcome_headline_2">Pure Spatial\nResonance</string>
+    <string name="welcome_subtitle_2">Studio-grade acoustics sculpted for your ears.</string>
+    <string name="welcome_headline_3">Always In\nYour Rhythm</string>
+    <string name="welcome_subtitle_3">Seamless offline playback wherever you go.</string>
+    <string name="welcome_get_started">Get Started</string>
+    <string name="welcome_continue_google">Continue with Google</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_search">Search</string>
+    <string name="nav_library">Library</string>
+
+    <!-- Home -->
+    <string name="mood_all">All</string>
+    <string name="mood_chill">Chill</string>
+    <string name="mood_focus">Focus</string>
+    <string name="mood_night_drive">Night Drive</string>
+    <string name="home_jump_back_in">Jump Back In</string>
+    <string name="action_see_all">See All</string>
+    <string name="action_reset">Reset</string>
+
+    <!-- Search -->
+    <string name="search_title">Search</string>
+    <string name="search_hint">Search songs, artists, albums…</string>
+    <string name="search_recent_searches">Recent Searches</string>
+    <string name="search_browse_categories">Browse Categories</string>
+    <string name="search_no_results">No matching tracks found.</string>
+    <string name="voice_search_prompt">Try saying or tapping a search</string>
+
+    <!-- Library -->
+    <string name="library_title">Library</string>
+    <string name="library_playlists">Playlists</string>
+    <string name="library_artists">Artists</string>
+    <string name="library_albums">Albums</string>
+    <string name="library_downloads">Downloads</string>
+    <string name="library_liked_songs">Liked Songs</string>
+    <string name="library_songs_count">%1$d songs</string>
+    <string name="library_tracks_count">%1$d tracks</string>
+    <string name="dialog_create_playlist_title">New Playlist</string>
+    <string name="dialog_create_playlist_hint">Playlist name</string>
+    <string name="playlist_created_toast">Created playlist \"%1$s\"</string>
+    <string name="action_create">Create</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+
+    <!-- Now Playing -->
+    <string name="now_playing_header">NOW PLAYING</string>
+    <string name="now_playing_devices">Devices</string>
+    <string name="now_playing_share">Share</string>
+    <string name="now_playing_queue">Queue</string>
+    <string name="devices_sheet_title">Connect to a Device</string>
+    <string name="now_playing_view_artist">Go to Artist</string>
+    <string name="now_playing_open_queue">View Up Next Queue</string>
+
+    <!-- Artist -->
+    <string name="artist_follow">Follow</string>
+    <string name="artist_following">Following</string>
+    <string name="artist_popular">Popular</string>
+    <string name="artist_albums">Albums</string>
+    <string name="artist_album_meta">%1$d • %2$d songs</string>
+
+    <!-- Queue -->
+    <string name="queue_title">Up Next</string>
+    <string name="queue_clear">Clear</string>
+    <string name="queue_next_in_queue">Next in Queue</string>
+    <string name="queue_from_source">From: %1$s</string>
+    <string name="queue_empty_hint">Your queue is empty. Pick a track to add it here.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_profile_name">Alex Mercer</string>
+    <string name="settings_section_playback">PLAYBACK &amp; AUDIO</string>
+    <string name="settings_audio_quality">Audio Quality</string>
+    <string name="settings_gapless_playback">Gapless Playback</string>
+    <string name="settings_equalizer">Equalizer</string>
+    <string name="settings_section_preferences">PREFERENCES &amp; STORAGE</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_language_value">English / العربية</string>
+    <string name="settings_downloads_storage">Downloads &amp; Storage</string>
+    <string name="settings_notifications">Notifications</string>
+    <string name="settings_about_sonara">About SONARA</string>
+    <string name="settings_about_body">SONARA v%1$s (Build %2$d)\nSpatial Frosted-Glass Music Streaming Architecture.</string>
+    <string name="settings_log_out">Log Out</string>
+    <string name="settings_logout_confirm">Return to the SONARA welcome screen?</string>
+    <string name="quality_low">Low</string>
+    <string name="quality_normal">Normal</string>
+    <string name="quality_high">High</string>
+    <string name="quality_lossless">Lossless</string>
+
+    <!-- Downloads -->
+    <string name="downloads_summary_format">%1$d tracks • %2$d MB</string>
+    <string name="downloads_offline_ready">Offline Ready</string>
+    <string name="downloads_songs">Songs</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_back">Back</string>
+    <string name="cd_collapse">Collapse</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_profile_avatar">User profile</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_next">Next track</string>
+    <string name="cd_previous">Previous track</string>
+    <string name="cd_shuffle">Shuffle</string>
+    <string name="cd_repeat">Repeat</string>
+    <string name="cd_devices">Audio devices</string>
+    <string name="cd_like_track">Like track</string>
+    <string name="cd_like_collection">Like collection</string>
+    <string name="cd_download_collection">Download collection</string>
+    <string name="cd_create_playlist">Create playlist</string>
+    <string name="cd_voice_search">Voice search</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_verified_artist">Verified artist</string>
+    <string name="cd_reorder_handle">Drag to reorder</string>
+    <string name="cd_downloaded">Downloaded</string>
+    <string name="cd_splash_listener">SONARA listener silhouette</string>
+    <string name="cd_welcome_listener">Listener immersed in music</string>
+
+    <!-- System Integration, Auth, Local Audio & Equalizer -->
+    <string name="notification_channel_playback">SONARA Playback</string>
+    <string name="google_web_client_id" translatable="false"></string>
+    <string name="google_signin_config_missing">Add your Google Web Client ID to enable Google Sign-In, or tap Get Started for Guest mode.</string>
+    <string name="google_signin_no_account">No Google account found on this device. Tap Get Started to listen as Guest.</string>
+    <string name="google_signin_unexpected_credential">Unsupported credential returned.</string>
+    <string name="google_signin_failed">Google Sign-In failed. Please try again.</string>
+    <string name="library_device_audio">Device Audio</string>
+    <string name="downloads_device_local">On Device</string>
+    <string name="device_audio_permission_title">Play audio files stored on this device</string>
+    <string name="device_audio_permission_action">Allow Audio</string>
+    <string name="device_audio_empty">No local audio files found on this device.</string>
+    <string name="download_started_toast">Downloading %1$s for offline playback</string>
+    <string name="download_delete">Remove download</string>
+    <string name="download_retry">Retry download</string>
+    <string name="queue_remove">Remove from queue</string>
+    <string name="eq_enable_label">Hardware Equalizer</string>
+    <string name="eq_device_unsupported">Hardware equalizer activates automatically during active audio playback</string>
+    <string name="guest_mode_badge">Guest Listener</string>
+
+    <!-- In-App Self-Updater -->
+    <string name="update_title">Update Available</string>
+    <string name="update_downloading_title">Downloading Update</string>
+    <string name="update_ready_title">Ready to Install</string>
+    <string name="update_permission_title">Allow App Installs</string>
+    <string name="update_permission_body">Android requires permission to install SONARA updates directly. Your saved playlists, downloads, and settings will stay intact.</string>
+    <string name="update_whats_new">What\'s New</string>
+    <string name="update_version_pill">v%1$s</string>
+    <string name="update_action_later">Later</string>
+    <string name="update_action_update">Update</string>
+    <string name="update_action_allow_installs">Allow Installs</string>
+    <string name="update_action_install">Install Now</string>
+    <string name="update_action_retry">Retry</string>
+    <string name="update_action_check_now">Check for Updates</string>
+    <string name="update_progress_percent">%1$d%%</string>
+    <string name="update_progress_bytes">%1$.1f / %2$.1f MB</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">You are on the latest version of SONARA.</string>
+    <string name="update_check_failed">Unable to check for updates right now. Please try again later.</string>
+    <string name="update_download_failed">Update download failed. Check your internet connection and retry.</string>
+</resources>
