@@ -3,13 +3,12 @@ package com.example.ui.screens
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
@@ -38,9 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,15 +47,14 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.model.FeaturedCarouselCard
@@ -71,6 +69,7 @@ import com.example.ui.theme.SonaraGlassBorder
 import com.example.ui.theme.SonaraTextPrimary
 import com.example.ui.theme.SonaraTextSecondary
 import com.example.viewmodel.HomeUiState
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 @Composable
@@ -119,7 +118,7 @@ fun HomeScreen(
         )
     ) {
         // Header: SONARA emblem + title + avatar + search
-        item {
+        item(key = "home_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -158,12 +157,12 @@ fun HomeScreen(
         }
 
         // Mood Filter Pills
-        item {
+        item(key = "home_moods") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(moods) { (mood, label) ->
+                items(moods, key = { it.first.name }) { (mood, label) ->
                     SonaraFilterChip(
                         label = label,
                         selected = uiState.selectedMood == mood,
@@ -174,8 +173,8 @@ fun HomeScreen(
             }
         }
 
-        // 5-Card 3D Fanned Overlapping Frosted-Glass Carousel
-        item {
+        // 5-Card 3D Fanned Overlapping Frosted-Glass Carousel (Hardware-Accelerated HorizontalPager)
+        item(key = "home_carousel") {
             FannedGlassCarousel(
                 cards = uiState.carouselCards,
                 selectedIndex = uiState.selectedCarouselIndex,
@@ -265,137 +264,123 @@ private fun FannedGlassCarousel(
     modifier: Modifier = Modifier
 ) {
     if (cards.isEmpty()) return
-    var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    Box(
-        modifier = modifier
-            .height(278.dp)
-            .pointerInput(selectedIndex, cards.size) {
-                detectHorizontalDragGestures(
-                    onDragEnd = { dragAccum = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        dragAccum += dragAmount
-                        if (dragAccum > 70f && selectedIndex > 0) {
-                            onSelectIndex(selectedIndex - 1)
-                            dragAccum = 0f
-                        } else if (dragAccum < -70f && selectedIndex < cards.lastIndex) {
-                            onSelectIndex(selectedIndex + 1)
-                            dragAccum = 0f
-                        }
-                    }
-                )
-            },
+    val clampedInitial = selectedIndex.coerceIn(0, cards.lastIndex)
+    val pagerState = rememberPagerState(
+        initialPage = clampedInitial,
+        pageCount = { cards.size }
+    )
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(selectedIndex, cards.size) {
+        val target = selectedIndex.coerceIn(0, cards.lastIndex)
+        if (pagerState.currentPage != target && !pagerState.isScrollInProgress) {
+            pagerState.animateScrollToPage(target)
+        }
+    }
+
+    LaunchedEffect(pagerState.settledPage) {
+        if (pagerState.settledPage in cards.indices && pagerState.settledPage != selectedIndex) {
+            onSelectIndex(pagerState.settledPage)
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.height(276.dp),
         contentAlignment = Alignment.Center
     ) {
-        cards.forEachIndexed { index, card ->
-            val rel = index - selectedIndex
-            val absRel = abs(rel)
-            if (absRel <= 2) {
-                val scale by animateFloatAsState(
-                    targetValue = when (absRel) {
-                        0 -> 1.0f
-                        1 -> 0.87f
-                        else -> 0.74f
-                    },
-                    animationSpec = spring(stiffness = 380f),
-                    label = "card_scale_$index"
-                )
-                val offsetX by animateDpAsState(
-                    targetValue = when (rel) {
-                        -2 -> (-114).dp
-                        -1 -> (-64).dp
-                        0 -> 0.dp
-                        1 -> 64.dp
-                        else -> 114.dp
-                    },
-                    animationSpec = spring(stiffness = 380f),
-                    label = "card_x_$index"
-                )
-                val rotationY by animateFloatAsState(
-                    targetValue = (rel * -10f).coerceIn(-18f, 18f),
-                    animationSpec = spring(stiffness = 380f),
-                    label = "card_rot_$index"
-                )
-                val cardAlpha by animateFloatAsState(
-                    targetValue = when (absRel) {
-                        0 -> 1.0f
-                        1 -> 0.90f
-                        else -> 0.74f
-                    },
-                    label = "card_alpha_$index"
-                )
+        val cardWidth = 196.dp
+        val cardHeight = 258.dp
+        val horizontalSidePadding = ((maxWidth - cardWidth) / 2f).coerceAtLeast(24.dp)
 
-                val cardWidth = 192.dp
-                val cardHeight = 258.dp
-                val shape = RoundedCornerShape(20.dp)
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 2,
+            contentPadding = PaddingValues(horizontal = horizontalSidePadding),
+            pageSpacing = 0.dp,
+            key = { index -> cards[index].id },
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val card = cards[page]
+            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+            val absOffset = abs(pageOffset)
+            val fraction = absOffset.coerceIn(0f, 1.5f) / 1.5f
+            val scale = lerp(1.0f, 0.78f, fraction)
+            val cardAlpha = lerp(1.0f, 0.72f, fraction)
+            val rotY = (pageOffset * 12f).coerceIn(-18f, 18f)
+            val shape = RoundedCornerShape(20.dp)
+            val isCentered = page == pagerState.currentPage
 
-                Box(
-                    modifier = Modifier
-                        .offset(x = offsetX)
-                        .zIndex((10 - absRel).toFloat())
-                        .size(width = cardWidth, height = cardHeight)
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            this.rotationY = rotationY
-                            alpha = cardAlpha
-                            cameraDistance = 12f * density
-                        }
-                        .shadow(
-                            elevation = if (rel == 0) 20.dp else 8.dp,
-                            shape = shape,
-                            ambientColor = Color.Black,
-                            spotColor = Color.Black
+            Box(
+                modifier = Modifier
+                    .zIndex(10f - absOffset)
+                    .size(width = cardWidth, height = cardHeight)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        rotationY = rotY
+                        alpha = cardAlpha
+                        translationX = pageOffset * 28.dp.toPx()
+                        cameraDistance = 12f * density
+                    }
+                    .shadow(
+                        elevation = if (absOffset < 0.35f) 20.dp else 8.dp,
+                        shape = shape,
+                        ambientColor = Color.Black,
+                        spotColor = Color.Black
+                    )
+                    .clip(shape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0x46FFFFFF), Color(0x36141E2B))
                         )
-                        .clip(shape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0x46FFFFFF), Color(0x36141E2B))
-                            )
-                        )
-                        .border(1.dp, SonaraGlassBorder, shape)
-                        .clickable {
-                            if (rel == 0) onPlayCard(card) else onSelectIndex(index)
+                    )
+                    .border(1.dp, SonaraGlassBorder, shape)
+                    .clickable {
+                        if (isCentered) {
+                            onPlayCard(card)
+                        } else {
+                            scope.launch { pagerState.animateScrollToPage(page) }
                         }
-                        .testTag("carousel_card_$index")
+                    }
+                    .testTag("carousel_card_$page")
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    SonaraArtworkImage(
+                        artworkUrl = card.artworkUrl,
+                        fallbackRes = card.artworkRes,
+                        contentDescription = card.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
                     Column(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 12.dp)
                     ) {
-                        SonaraArtworkImage(
-                            artworkUrl = card.artworkUrl,
-                            fallbackRes = card.artworkRes,
-                            contentDescription = card.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                        Text(
+                            text = card.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = SonaraTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 12.dp)
-                        ) {
-                            Text(
-                                text = card.title,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.8.sp
-                                ),
-                                color = SonaraTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = card.subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = SonaraTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = card.subtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SonaraTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

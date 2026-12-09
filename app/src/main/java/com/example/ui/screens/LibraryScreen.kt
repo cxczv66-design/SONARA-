@@ -158,7 +158,7 @@ fun LibraryScreen(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filters) { (filter, label) ->
+                items(filters, key = { it.first.name }) { (filter, label) ->
                     SonaraFilterChip(
                         label = label,
                         selected = uiState.selectedFilter == filter,

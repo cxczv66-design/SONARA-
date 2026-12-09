@@ -9,6 +9,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -25,9 +26,16 @@ import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
 import com.example.data.SonaraCore
+import com.example.data.repository.MusicRepository
+import com.example.model.ArtworkUrlHelper
+import com.example.model.AudioQualityOption
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import java.util.Collections
@@ -52,6 +60,8 @@ class SonaraPlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private lateinit var player: ExoPlayer
+    private lateinit var musicRepo: MusicRepository
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val forceRefreshNextIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val serviceRecoveredIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
@@ -60,7 +70,7 @@ class SonaraPlaybackService : MediaSessionService() {
         super.onCreate()
 
         val core = SonaraCore.getInstance(this)
-        val musicRepo = core.musicRepository
+        musicRepo = core.musicRepository
 
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -130,6 +140,26 @@ class SonaraPlaybackService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem?.mediaId?.let { serviceRecoveredIds.remove(it) }
+                val idx = player.currentMediaItemIndex
+                if (idx == C.INDEX_UNSET) return
+                val upcomingTracks = (1..2).mapNotNull { offset ->
+                    val targetIdx = idx + offset
+                    if (targetIdx in 0 until player.mediaItemCount) {
+                        val id = player.getMediaItemAt(targetIdx).mediaId
+                        musicRepo.getKnownTrack(id)
+                    } else null
+                }
+                val currentTrack = mediaItem?.mediaId?.let { musicRepo.getKnownTrack(it) }
+                serviceScope.launch {
+                    val quality = runCatching { core.prefsRepo.getCurrentAudioQuality() }
+                        .getOrDefault(AudioQualityOption.HIGH)
+                    if (currentTrack != null && !currentTrack.artworkUrl.isNullOrBlank()) {
+                        musicRepo.fetchOrGetArtworkBytes(currentTrack.id, currentTrack.artworkUrl)
+                    }
+                    if (upcomingTracks.isNotEmpty()) {
+                        musicRepo.prefetchStreams(upcomingTracks, quality)
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -190,6 +220,7 @@ class SonaraPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()
@@ -234,7 +265,7 @@ class SonaraPlaybackService : MediaSessionService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
             val resolved = mediaItems.map { item ->
-                when {
+                val withUri = when {
                     item.localConfiguration != null -> item
                     item.requestMetadata.mediaUri != null -> item.buildUpon()
                         .setUri(item.requestMetadata.mediaUri)
@@ -243,6 +274,27 @@ class SonaraPlaybackService : MediaSessionService() {
                         .setUri(buildServiceTrackUri(item.mediaId))
                         .build()
                     else -> item
+                }
+                val meta = withUri.mediaMetadata
+                val normalizedUri = meta.artworkUri?.toString()?.let { raw ->
+                    if (raw.startsWith("http")) ArtworkUrlHelper.normalizeArtworkUrl(raw)?.let { Uri.parse(it) }
+                    else meta.artworkUri
+                }
+                val cachedBytes = if (meta.artworkData == null && withUri.mediaId.isNotBlank()) {
+                    musicRepo.getCachedArtworkBytes(withUri.mediaId)
+                } else null
+
+                if (normalizedUri != meta.artworkUri || cachedBytes != null) {
+                    val metaBuilder = meta.buildUpon()
+                    if (normalizedUri != null) {
+                        metaBuilder.setArtworkUri(normalizedUri)
+                    }
+                    if (cachedBytes != null && cachedBytes.isNotEmpty()) {
+                        metaBuilder.setArtworkData(cachedBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    }
+                    withUri.buildUpon().setMediaMetadata(metaBuilder.build()).build()
+                } else {
+                    withUri
                 }
             }.toMutableList()
             return Futures.immediateFuture(resolved)

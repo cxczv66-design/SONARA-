@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,13 +44,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.ui.components.SonaraLogoEmblem
 import com.example.ui.theme.SonaraCyanGlow
@@ -134,9 +136,18 @@ fun WelcomeScreen(
 
         Spacer(modifier = Modifier.weight(0.6f))
 
-        // Edge-less cinematic listener visual
-        Image(
-            painter = painterResource(id = R.drawable.art_welcome_listener),
+        // Edge-less cinematic listener visual decoded asynchronously off Main thread
+        val context = LocalContext.current
+        val welcomeArtRequest = remember(context) {
+            ImageRequest.Builder(context)
+                .data(R.drawable.art_welcome_listener)
+                .size(680, 480)
+                .precision(Precision.INEXACT)
+                .crossfade(150)
+                .build()
+        }
+        AsyncImage(
+            model = welcomeArtRequest,
             contentDescription = stringResource(R.string.cd_welcome_listener),
             contentScale = ContentScale.Fit,
             modifier = Modifier

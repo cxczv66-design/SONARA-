@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.util.Log
 import com.example.R
+import com.example.model.ArtworkUrlHelper
 import com.example.model.AudioQualityOption
 import com.example.model.MoodFilter
 import com.example.model.TrackItem
@@ -21,12 +22,15 @@ import kotlin.math.abs
 class InvidiousClient(
     baseOkHttpClient: OkHttpClient
 ) {
-    private val fastClient: OkHttpClient = baseOkHttpClient.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val fastClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private val mutex = Mutex()
     private var instances: List<String> = emptyList()
@@ -57,17 +61,22 @@ class InvidiousClient(
         val cleanId = videoId.removePrefix("ytm_").trim()
         if (cleanId.isBlank()) return@withContext null
 
-        val candidates = nextInstances().take(4)
-        for (baseUrl in candidates) {
-            val stream = fetchVideoStreamFromInstance(baseUrl, cleanId, quality)
-            if (stream != null) {
-                markSuccess(baseUrl)
-                return@withContext stream
-            } else {
-                failedUntilMs[baseUrl] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+        val candidates = nextInstances().take(3)
+        if (candidates.isEmpty()) return@withContext null
+
+        val tasks = candidates.map { baseUrl ->
+            suspend {
+                val stream = fetchVideoStreamFromInstance(baseUrl, cleanId, quality)
+                if (stream != null) {
+                    markSuccess(baseUrl)
+                    stream
+                } else {
+                    failedUntilMs[baseUrl] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+                    null
+                }
             }
         }
-        null
+        raceFirstNonNull(tasks)
     }
 
     suspend fun searchSongs(query: String): List<TrackItem> = withContext(Dispatchers.IO) {
@@ -133,7 +142,7 @@ class InvidiousClient(
         emptyList()
     }
 
-    private fun fetchVideoStreamFromInstance(
+    private suspend fun fetchVideoStreamFromInstance(
         baseUrl: String,
         videoId: String,
         quality: AudioQualityOption
@@ -144,7 +153,7 @@ class InvidiousClient(
                 .header("User-Agent", INVIDIOUS_UA)
                 .get()
                 .build()
-            fastClient.newCall(req).execute().use { resp ->
+            fastClient.executeCancellable(req).use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string() ?: return@use null
                 if (!body.trimStart().startsWith("{")) return@use null
@@ -266,7 +275,7 @@ class InvidiousClient(
                 bestUrl = url
             }
         }
-        return bestUrl
+        return ArtworkUrlHelper.normalizeArtworkUrl(bestUrl)
     }
 
     private fun discoverInstances(): List<String> {

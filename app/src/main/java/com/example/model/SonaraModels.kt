@@ -1,6 +1,7 @@
 package com.example.model
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Immutable
 
 enum class MiniPlayerMode {
     ACTIVE_EXPANDED,
@@ -26,6 +27,13 @@ enum class MoodFilter {
     CHILL,
     FOCUS,
     NIGHT_DRIVE
+}
+
+enum class SearchFilterPill {
+    ALL,
+    SONGS,
+    ALBUMS,
+    ARTISTS
 }
 
 enum class LibraryFilter {
@@ -67,6 +75,7 @@ enum class CategoryWaveStyle {
     RESONANCE_ORB
 }
 
+@Immutable
 data class UserProfile(
     val displayName: String = "Alex Mercer",
     val email: String = "alex@sonara.audio",
@@ -75,6 +84,7 @@ data class UserProfile(
     val isSignedInWithGoogle: Boolean = false
 )
 
+@Immutable
 data class TrackItem(
     val id: String,
     val title: String,
@@ -99,6 +109,7 @@ data class TrackItem(
     val categoryId: String = "electronic"
 )
 
+@Immutable
 data class FeaturedCarouselCard(
     val id: String,
     val title: String,
@@ -109,6 +120,7 @@ data class FeaturedCarouselCard(
     val mood: MoodFilter
 )
 
+@Immutable
 data class JumpBackItem(
     val id: String,
     val title: String,
@@ -118,6 +130,7 @@ data class JumpBackItem(
     val collectionId: String
 )
 
+@Immutable
 data class SearchCategory(
     val id: String,
     val titleEn: String,
@@ -125,6 +138,7 @@ data class SearchCategory(
     val waveStyle: CategoryWaveStyle
 )
 
+@Immutable
 data class CollectionDetail(
     val id: String,
     val title: String,
@@ -139,6 +153,7 @@ data class CollectionDetail(
     val isDownloaded: Boolean = false
 )
 
+@Immutable
 data class ArtistAlbumSummary(
     val id: String,
     val title: String,
@@ -146,9 +161,11 @@ data class ArtistAlbumSummary(
     val songCount: Int,
     @DrawableRes val artworkRes: Int,
     val artworkUrl: String? = null,
-    val collectionId: String
+    val collectionId: String,
+    val releaseType: String = "Album"
 )
 
+@Immutable
 data class ArtistDetail(
     val id: String,
     val name: String,
@@ -160,8 +177,23 @@ data class ArtistDetail(
     val portraitUrl: String? = null,
     val popularTracks: List<TrackItem>,
     val albums: List<ArtistAlbumSummary>,
-    val isFollowing: Boolean = false
+    val isFollowing: Boolean = false,
+    val singles: List<ArtistAlbumSummary> = emptyList(),
+    val allSongsBrowseId: String? = null,
+    val allSongsParams: String? = null
 )
+
+@Immutable
+sealed interface SearchTopResult {
+    @Immutable
+    data class Track(val track: TrackItem) : SearchTopResult
+
+    @Immutable
+    data class Artist(val artist: ArtistDetail) : SearchTopResult
+
+    @Immutable
+    data class Collection(val collection: CollectionDetail) : SearchTopResult
+}
 
 enum class LibraryItemKind {
     PLAYLIST,
@@ -170,6 +202,7 @@ enum class LibraryItemKind {
     DEVICE_AUDIO
 }
 
+@Immutable
 data class LibraryEntry(
     val id: String,
     val title: String,

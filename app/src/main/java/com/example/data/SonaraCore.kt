@@ -14,41 +14,51 @@ import java.util.concurrent.TimeUnit
 
 class SonaraCore private constructor(appContext: Context) {
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(16, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val applicationContext = appContext.applicationContext
 
-    val database: SonaraDatabase = SonaraDatabase.getInstance(appContext)
-    val prefsRepo: SonaraPreferencesRepository = SonaraPreferencesRepository(appContext)
-    val hostManager: AudiusHostManager = AudiusHostManager()
-    val pipedManager: PipedInstanceManager = PipedInstanceManager(okHttpClient)
-    val invidiousClient: InvidiousClient = InvidiousClient(okHttpClient)
-    val innerTubeClient: InnerTubeClient = InnerTubeClient(okHttpClient)
+    val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
-    val musicRepository: MusicRepository = MusicRepository(
-        context = appContext,
-        database = database,
-        prefsRepo = prefsRepo,
-        hostManager = hostManager,
-        innerTubeClient = innerTubeClient,
-        pipedManager = pipedManager,
-        invidiousClient = invidiousClient
-    )
+    val database: SonaraDatabase by lazy { SonaraDatabase.getInstance(applicationContext) }
+    val prefsRepo: SonaraPreferencesRepository by lazy { SonaraPreferencesRepository(applicationContext) }
+    val hostManager: AudiusHostManager by lazy { AudiusHostManager(okHttpClient) }
+    val pipedManager: PipedInstanceManager by lazy { PipedInstanceManager(okHttpClient) }
+    val invidiousClient: InvidiousClient by lazy { InvidiousClient(okHttpClient) }
+    val innerTubeClient: InnerTubeClient by lazy { InnerTubeClient(okHttpClient) }
 
-    val downloadManager: SonaraDownloadManager = SonaraDownloadManager(
-        context = appContext,
-        database = database,
-        musicRepository = musicRepository,
-        prefsRepo = prefsRepo
-    )
+    val musicRepository: MusicRepository by lazy {
+        MusicRepository(
+            context = applicationContext,
+            database = database,
+            prefsRepo = prefsRepo,
+            hostManager = hostManager,
+            innerTubeClient = innerTubeClient,
+            pipedManager = pipedManager,
+            invidiousClient = invidiousClient
+        )
+    }
 
-    val appUpdateManager: AppUpdateManager = AppUpdateManager(
-        appContext = appContext,
-        okHttpClient = okHttpClient
-    )
+    val downloadManager: SonaraDownloadManager by lazy {
+        SonaraDownloadManager(
+            context = applicationContext,
+            database = database,
+            musicRepository = musicRepository,
+            prefsRepo = prefsRepo
+        )
+    }
+
+    val appUpdateManager: AppUpdateManager by lazy {
+        AppUpdateManager(
+            appContext = applicationContext,
+            okHttpClient = okHttpClient
+        )
+    }
 
     companion object {
         @Volatile

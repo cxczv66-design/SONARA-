@@ -32,8 +32,16 @@
     <string name="search_hint">Search songs, artists, albums…</string>
     <string name="search_recent_searches">Recent Searches</string>
     <string name="search_browse_categories">Browse Categories</string>
-    <string name="search_no_results">No matching tracks found.</string>
+    <string name="search_no_results">No matching results found.</string>
     <string name="voice_search_prompt">Try saying or tapping a search</string>
+    <string name="search_top_result">Top Result</string>
+    <string name="search_songs">Songs</string>
+    <string name="search_artists">Artists</string>
+    <string name="search_albums">Albums</string>
+    <string name="search_artist_badge">Artist</string>
+    <string name="search_album_badge">Album</string>
+    <string name="search_playlist_badge">Playlist</string>
+    <string name="action_load_more">Load More</string>
 
     <!-- Library -->
     <string name="library_title">Library</string>
@@ -65,6 +73,9 @@
     <string name="artist_following">Following</string>
     <string name="artist_popular">Popular</string>
     <string name="artist_albums">Albums</string>
+    <string name="artist_singles_eps">Singles &amp; EPs</string>
+    <string name="artist_see_all_songs">See All Songs</string>
+    <string name="artist_all_songs_title">All Songs</string>
     <string name="artist_album_meta">%1$d • %2$d songs</string>
 
     <!-- Queue -->
@@ -164,4 +175,7 @@
     <string name="update_up_to_date">You are on the latest version of SONARA.</string>
     <string name="update_check_failed">Unable to check for updates right now. Please try again later.</string>
     <string name="update_download_failed">Update download failed. Check your internet connection and retry.</string>
+    <string name="notification_channel_updates">App Updates</string>
+    <string name="update_notification_title">SONARA v%1$s Available</string>
+    <string name="update_notification_body">Tap to download and install the latest update.</string>
 </resources>

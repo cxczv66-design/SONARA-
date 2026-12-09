@@ -95,5 +95,34 @@ Each release build automatically:
 ## 6. How In-App Updates Work
 
 - **Silent Startup Check:** Once on app launch (only when internet connectivity is available and `UPDATE_CHECK_URL` is configured without placeholders), SONARA fetches `version.json`.
+- **Update Notification:** When a newer release is detected, SONARA posts a notification on the dedicated `sonara_updates` channel that opens the in-app update dialog directly when tapped.
 - **Manual Check:** Tapping **About SONARA** in Settings checks for updates immediately and displays the current installed version (`versionName` & `versionCode`).
 - **Seamless Frosted-Glass Installer:** When `remote.versionCode > BuildConfig.VERSION_CODE`, SONARA displays a frosted-glass update prompt with the changelog, downloads the signed APK with live `0%–100%` progress, guides Android's "Allow App Installs" permission if needed, and installs directly over the existing app via `FileProvider`.
+
+---
+
+## 7. Enabling "Continue with Google" (Google Sign-In Setup)
+
+SONARA supports both instant **Guest Mode** (`Get Started`) and native **Google Sign-In** via Jetpack `CredentialManager`. To enable Google Sign-In on your signed release APKs:
+
+1. **Get Your Release Keystore SHA-1 Fingerprint:**
+   ```bash
+   keytool -list -v -keystore release.keystore -alias upload
+   ```
+   Copy the **SHA-1** fingerprint from the output.
+
+2. **Create OAuth Credentials in Google Cloud Console:**
+   - Open **Google Cloud Console -> APIs & Services -> Credentials** (and configure the **OAuth consent screen** if not already done).
+   - Create an **Android** OAuth 2.0 Client ID:
+     - **Package name:** `com.aistudio.sonara.v7k2mp`
+     - **SHA-1 certificate fingerprint:** paste your `release.keystore` SHA-1 (and optionally a second Android OAuth client for your debug keystore SHA-1).
+   - Create a **Web application** OAuth 2.0 Client ID and copy its **Client ID** (ending in `.apps.googleusercontent.com`).
+
+3. **Configure `google_web_client_id`:**
+   Paste the Web application Client ID into `app/src/main/res/values/strings.xml`:
+   ```xml
+   <string name="google_web_client_id" translatable="false">YOUR_WEB_CLIENT_ID.apps.googleusercontent.com</string>
+   ```
+
+> **Note:** Until `google_web_client_id` is configured, SONARA gracefully informs the user and keeps **Get Started (Guest Mode)** working seamlessly offline and online.
+

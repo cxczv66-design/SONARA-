@@ -18,18 +18,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,27 +50,32 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.ArtistAlbumSummary
 import com.example.model.ArtistDetail
 import com.example.model.TrackItem
 import com.example.ui.components.SonaraArtworkImage
 import com.example.ui.components.SonaraCircleIconButton
+import com.example.ui.components.SonaraFilterChip
 import com.example.ui.components.SonaraGlassCard
 import com.example.ui.components.SonaraPlayFab
 import com.example.ui.theme.SonaraCyanGlow
 import com.example.ui.theme.SonaraElectricBlue
 import com.example.ui.theme.SonaraGlassBorder
+import com.example.ui.theme.SonaraObsidianDeep
 import com.example.ui.theme.SonaraTextPrimary
 import com.example.ui.theme.SonaraTextSecondary
+import com.example.viewmodel.ArtistAllSongsUiState
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtistScreen(
     artist: ArtistDetail,
+    allSongsState: ArtistAllSongsUiState,
     currentPlayingTrackId: String,
     isPlaying: Boolean,
     isArabic: Boolean,
@@ -67,8 +84,11 @@ fun ArtistScreen(
     onPlayTopTracks: (Boolean) -> Unit,
     onPlayTrack: (TrackItem) -> Unit,
     onOpenCollection: (String) -> Unit,
+    onOpenAllSongs: () -> Unit,
+    onLoadMoreSongs: () -> Unit,
     bottomContentPadding: PaddingValues
 ) {
+    var showAllSongsSheet by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -243,14 +263,36 @@ fun ArtistScreen(
             }
         }
 
-        // Popular Header
-        item {
-            Text(
-                text = stringResource(R.string.artist_popular),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = SonaraTextPrimary,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+        // Popular Header + See All Songs action
+        item(key = "artist_popular_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.artist_popular),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = SonaraTextPrimary
+                )
+                if (!artist.allSongsBrowseId.isNullOrBlank() || artist.popularTracks.size >= 5) {
+                    Text(
+                        text = stringResource(R.string.artist_see_all_songs),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = SonaraCyanGlow,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onOpenAllSongs()
+                                showAllSongsSheet = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("artist_see_all_songs")
+                    )
+                }
+            }
         }
 
         // Popular Track Rows
@@ -319,73 +361,230 @@ fun ArtistScreen(
         }
 
         // Albums Section
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+        if (artist.albums.isNotEmpty()) {
+            item(key = "artist_albums_header") {
                 Text(
                     text = stringResource(R.string.artist_albums),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = SonaraTextPrimary
+                    color = SonaraTextPrimary,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
-                Text(
-                    text = stringResource(R.string.action_see_all),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SonaraTextSecondary
-                )
+            }
+
+            item(key = "artist_albums_row") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(artist.albums, key = { it.id }) { album ->
+                        ArtistReleaseCard(
+                            album = album,
+                            onClick = { onOpenCollection(album.collectionId) }
+                        )
+                    }
+                }
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // Singles & EPs Section
+        if (artist.singles.isNotEmpty()) {
+            item(key = "artist_singles_header") {
+                Text(
+                    text = stringResource(R.string.artist_singles_eps),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = SonaraTextPrimary,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+
+            item(key = "artist_singles_row") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(artist.singles, key = { it.id }) { single ->
+                        ArtistReleaseCard(
+                            album = single,
+                            onClick = { onOpenCollection(single.collectionId) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAllSongsSheet) {
+        val tracksToShow = if (allSongsState.artistId == artist.id && allSongsState.tracks.isNotEmpty()) {
+            allSongsState.tracks
+        } else {
+            artist.popularTracks
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showAllSongsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = SonaraObsidianDeep,
+            contentColor = SonaraTextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                artist.albums.take(2).forEach { album ->
-                    SonaraGlassCard(
-                        cornerRadius = 16.dp,
-                        onClick = { onOpenCollection(album.collectionId) },
-                        contentPadding = PaddingValues(10.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${if (isArabic) artist.nameAr else artist.name} • ${stringResource(R.string.artist_all_songs_title)}",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = SonaraTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SonaraArtworkImage(
-                                artworkUrl = album.artworkUrl,
-                                fallbackRes = album.artworkRes,
-                                contentDescription = album.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                    )
+                    if (allSongsState.isLoading) {
+                        CircularProgressIndicator(
+                            color = SonaraCyanGlow,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(tracksToShow, key = { index, item -> "all_${item.id}_$index" }) { index, track ->
+                        val isCurrent = track.id == currentPlayingTrackId
+                        SonaraGlassCard(
+                            cornerRadius = 14.dp,
+                            isHighlighted = isCurrent,
+                            onClick = { onPlayTrack(track) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = album.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = SonaraTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = stringResource(
-                                        R.string.artist_album_meta,
-                                        album.year,
-                                        album.songCount
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "${index + 1}",
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = SonaraTextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.width(24.dp)
+                                )
+                                SonaraArtworkImage(
+                                    artworkUrl = track.artworkUrl,
+                                    fallbackRes = track.artworkRes,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isArabic) track.titleAr else track.title,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isCurrent) SonaraCyanGlow else SonaraTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${track.albumTitle} • ${track.durationLabel}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SonaraTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play),
+                                    tint = SonaraCyanGlow
                                 )
                             }
                         }
                     }
+
+                    if (allSongsState.continuationToken != null || allSongsState.isLoadingMore) {
+                        item(key = "artist_songs_load_more") {
+                            LaunchedEffect(allSongsState.continuationToken, tracksToShow.size) {
+                                if (!allSongsState.isLoadingMore && allSongsState.continuationToken != null) {
+                                    onLoadMoreSongs()
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (allSongsState.isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = SonaraCyanGlow,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    SonaraFilterChip(
+                                        label = stringResource(R.string.action_load_more),
+                                        selected = false,
+                                        onClick = onLoadMoreSongs
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistReleaseCard(
+    album: ArtistAlbumSummary,
+    onClick: () -> Unit
+) {
+    SonaraGlassCard(
+        cornerRadius = 16.dp,
+        onClick = onClick,
+        contentPadding = PaddingValues(10.dp),
+        modifier = Modifier.width(196.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SonaraArtworkImage(
+                artworkUrl = album.artworkUrl,
+                fallbackRes = album.artworkRes,
+                contentDescription = album.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = album.title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = SonaraTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(
+                        R.string.artist_album_meta,
+                        album.year,
+                        album.songCount
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SonaraTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

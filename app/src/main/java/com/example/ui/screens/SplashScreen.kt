@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,19 +26,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.ui.components.SonaraLogoEmblem
 import com.example.ui.theme.SonaraCyanGlow
@@ -54,6 +56,16 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         delay(1850L)
         onFinished()
+    }
+
+    val context = LocalContext.current
+    val splashImageRequest = remember(context) {
+        ImageRequest.Builder(context)
+            .data(R.drawable.art_splash_listener)
+            .size(560, 660)
+            .precision(Precision.INEXACT)
+            .crossfade(160)
+            .build()
     }
 
     val transition = rememberInfiniteTransition(label = "splash_dots")
@@ -73,15 +85,24 @@ fun SplashScreen(
         )
     }
 
+    val dotCoreBrush = remember {
+        Brush.radialGradient(colors = listOf(SonaraCyanGlow, SonaraElectricBlue))
+    }
+    val dotHaloBrush = remember {
+        Brush.radialGradient(
+            colors = listOf(SonaraElectricBlue.copy(alpha = 0.55f), Color.Transparent)
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Blurred headphone listener silhouette behind frosted glass
-        Image(
-            painter = painterResource(id = R.drawable.art_splash_listener),
+        // Blurred headphone listener silhouette decoded asynchronously off the main thread
+        AsyncImage(
+            model = splashImageRequest,
             contentDescription = stringResource(R.string.cd_splash_listener),
             contentScale = ContentScale.Fit,
             modifier = Modifier
@@ -121,28 +142,25 @@ fun SplashScreen(
 
             // 4 animated bouncing electric-blue loading dots
             Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 44.dp)
+                modifier = Modifier.padding(bottom = 40.dp)
             ) {
                 dotOffsets.forEach { offsetState ->
                     Box(
                         modifier = Modifier
                             .offset(y = offsetState.value.dp)
-                            .size(13.dp)
-                            .shadow(
-                                elevation = 12.dp,
-                                shape = CircleShape,
-                                ambientColor = SonaraElectricBlue,
-                                spotColor = SonaraElectricBlue
-                            )
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(SonaraCyanGlow, SonaraElectricBlue)
-                                )
-                            )
-                    )
+                            .size(24.dp)
+                            .background(dotHaloBrush, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(dotCoreBrush)
+                        )
+                    }
                 }
             }
         }

@@ -23,26 +23,54 @@ import com.example.data.remote.InvidiousClient
 import com.example.data.remote.PipedInstanceManager
 import com.example.data.remote.PipedSearchItemDto
 import com.example.data.remote.ResolvedAudioStream
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.runtime.Immutable
+import com.example.data.remote.executeCancellable
+import com.example.data.remote.raceFirstNonNull
 import com.example.model.ArtistAlbumSummary
 import com.example.model.ArtistDetail
+import com.example.model.ArtworkUrlHelper
 import com.example.model.AudioQualityOption
 import com.example.model.CollectionDetail
 import com.example.model.DownloadStatus
 import com.example.model.FeaturedCarouselCard
 import com.example.model.MoodFilter
+import com.example.model.SearchTopResult
 import com.example.model.TrackItem
 import com.example.model.TrackSourceKind
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+@Immutable
+data class SearchResultsBundle(
+    val topResult: SearchTopResult? = null,
+    val tracks: List<TrackItem> = emptyList(),
+    val artists: List<ArtistDetail> = emptyList(),
+    val collections: List<CollectionDetail> = emptyList(),
+    val songsContinuationToken: String? = null
+)
+
+@Immutable
+data class ArtistSongsPage(
+    val tracks: List<TrackItem> = emptyList(),
+    val continuationToken: String? = null
+)
 
 class MusicRepository(
     context: Context,
@@ -59,6 +87,7 @@ class MusicRepository(
 
     // Shared in-memory caches used by both ViewModel and background SonaraPlaybackService / WorkManager
     private val streamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val artworkBytesCache = ConcurrentHashMap<String, ByteArray>()
     private val knownTracks = ConcurrentHashMap<String, TrackItem>().apply {
         SonaraSampleCatalog.allTracks.forEach { put(it.id, it) }
     }
@@ -66,6 +95,10 @@ class MusicRepository(
     private val hydratedArtistsCache = ConcurrentHashMap<String, ArtistDetail>()
     @Volatile
     private var lastHomeCollections: List<CollectionDetail> = emptyList()
+
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefetchSemaphore = Semaphore(3)
+    private val inFlightPrefetchIds = ConcurrentHashMap.newKeySet<String>()
 
     // --- Reactive Room Flows ---
     val likedTracksFlow: Flow<List<LikedTrackEntity>> = database.likedTrackDao().observeAll()
@@ -92,6 +125,105 @@ class MusicRepository(
     fun invalidateStreamCache(trackId: String) {
         AudioQualityOption.entries.forEach { q ->
             streamCache.remove(streamCacheKey(trackId, q))
+        }
+    }
+
+    fun getCachedArtworkBytes(trackId: String): ByteArray? = artworkBytesCache[trackId]
+
+    suspend fun fetchOrGetArtworkBytes(trackId: String, rawUrl: String?): ByteArray? =
+        withContext(Dispatchers.IO) {
+            artworkBytesCache[trackId]?.let { return@withContext it }
+            val candidates = ArtworkUrlHelper.candidateUrls(rawUrl)
+            if (candidates.isEmpty()) return@withContext null
+
+            for (url in candidates) {
+                val bytes = runCatching {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "SONARA/1.0 Android")
+                        .get()
+                        .build()
+                    fastProbeClient.executeCancellable(req).use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val rawBytes = resp.body?.bytes() ?: return@use null
+                        downscaleArtworkBytes(rawBytes)
+                    }
+                }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    if (artworkBytesCache.size > 80) {
+                        artworkBytesCache.keys.take(20).forEach { artworkBytesCache.remove(it) }
+                    }
+                    artworkBytesCache[trackId] = bytes
+                    return@withContext bytes
+                }
+            }
+            null
+        }
+
+    private fun downscaleArtworkBytes(rawBytes: ByteArray): ByteArray? {
+        if (rawBytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+        var sampleSize = 1
+        while (maxDim / sampleSize > 320) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /**
+     * Proactively pre-resolves metadata audio stream URLs and compact lock-screen cover art
+     * for upcoming queue items and top visible Home/Search tracks without downloading full audio.
+     */
+    fun prefetchStreams(
+        tracks: List<TrackItem>,
+        quality: AudioQualityOption = AudioQualityOption.HIGH
+    ) {
+        if (tracks.isEmpty()) return
+        registerKnownTracks(tracks)
+        tracks.forEach { track ->
+            if (!track.localFilePath.isNullOrBlank() || track.isDownloaded) return@forEach
+            val key = streamCacheKey(track.id, quality)
+            val cached = streamCache[key]
+            val hasFreshStream = cached != null &&
+                (System.currentTimeMillis() - cached.fetchedAtMs) < STREAM_CACHE_TTL_MS
+            val hasArtwork = artworkBytesCache.containsKey(track.id) || track.artworkUrl.isNullOrBlank()
+            if (hasFreshStream && hasArtwork) return@forEach
+
+            if (!inFlightPrefetchIds.add(key)) return@forEach
+            prefetchScope.launch {
+                try {
+                    prefetchSemaphore.withPermit {
+                        if (!hasFreshStream) {
+                            runCatching {
+                                resolvePlayableAudio(
+                                    trackId = track.id,
+                                    fallbackTrack = track,
+                                    quality = quality,
+                                    forceRefresh = false
+                                )
+                            }
+                        }
+                        if (!hasArtwork) {
+                            runCatching {
+                                fetchOrGetArtworkBytes(track.id, track.artworkUrl)
+                            }
+                        }
+                    }
+                } finally {
+                    inFlightPrefetchIds.remove(key)
+                }
+            }
         }
     }
 
@@ -272,7 +404,7 @@ class MusicRepository(
             ?: hydratedCollectionsCache[collectionId]
     }
 
-    suspend fun searchTracks(query: String, categoryId: String? = null): List<TrackItem> =
+    suspend fun searchGlobalCatalog(query: String, categoryId: String? = null): SearchResultsBundle =
         withContext(Dispatchers.IO) {
             val trimmed = query.trim()
             if (trimmed.isEmpty() && categoryId != null) {
@@ -285,20 +417,26 @@ class MusicRepository(
                     "focus" -> "Deep Focus Lo-Fi Beats"
                     else -> "Top Music Hits"
                 }
-                return@withContext searchTracks(genreQuery, null)
+                return@withContext searchGlobalCatalog(genreQuery, null)
             }
-            if (trimmed.isEmpty()) return@withContext emptyList()
+            if (trimmed.isEmpty()) return@withContext SearchResultsBundle()
 
-            // 1. Primary: YouTube Music InnerTube Search (multilingual: Arabic, English, French, all languages)
+            // 1. Primary: YouTube Music InnerTube Search (multilingual + Top Result + Songs/Artists/Albums + continuation)
             val bundle = runCatching { innerTubeClient.search(trimmed) }.getOrNull()
-            if (bundle != null) {
+            if (bundle != null && (bundle.tracks.isNotEmpty() || bundle.artists.isNotEmpty() || bundle.collections.isNotEmpty())) {
                 bundle.collections.forEach { col -> hydratedCollectionsCache.putIfAbsent(col.id, col) }
                 bundle.artists.forEach { art -> hydratedArtistsCache.putIfAbsent(art.id, art) }
-                if (bundle.tracks.isNotEmpty()) {
-                    val tagged = bundle.tracks.map { it.copy(categoryId = categoryId ?: it.categoryId) }
-                    registerKnownTracks(tagged)
-                    return@withContext mergeWithLocalDownloads(tagged)
-                }
+                val tagged = bundle.tracks.map { it.copy(categoryId = categoryId ?: it.categoryId) }
+                registerKnownTracks(tagged)
+                val mergedTracks = mergeWithLocalDownloads(tagged)
+                val topResult = bundle.topResult ?: mergedTracks.firstOrNull()?.let { SearchTopResult.Track(it) }
+                return@withContext SearchResultsBundle(
+                    topResult = topResult,
+                    tracks = mergedTracks,
+                    artists = bundle.artists,
+                    collections = bundle.collections,
+                    songsContinuationToken = bundle.songsContinuationToken
+                )
             }
 
             // 2. Failover: Piped Search
@@ -306,7 +444,11 @@ class MusicRepository(
                 .mapIndexedNotNull { idx, dto -> dto.toTrackItem(idx, MoodFilter.ALL, categoryId ?: "pop") }
             if (piped.isNotEmpty()) {
                 registerKnownTracks(piped)
-                return@withContext mergeWithLocalDownloads(piped)
+                val merged = mergeWithLocalDownloads(piped)
+                return@withContext SearchResultsBundle(
+                    topResult = merged.firstOrNull()?.let { SearchTopResult.Track(it) },
+                    tracks = merged
+                )
             }
 
             // 3. Failover: Invidious Search
@@ -314,7 +456,11 @@ class MusicRepository(
                 .map { it.copy(categoryId = categoryId ?: it.categoryId) }
             if (invidious.isNotEmpty()) {
                 registerKnownTracks(invidious)
-                return@withContext mergeWithLocalDownloads(invidious)
+                val merged = mergeWithLocalDownloads(invidious)
+                return@withContext SearchResultsBundle(
+                    topResult = merged.firstOrNull()?.let { SearchTopResult.Track(it) },
+                    tracks = merged
+                )
             }
 
             // 4. Secondary Backup: Audius
@@ -323,32 +469,80 @@ class MusicRepository(
                 ?.filter { it.id.isNotBlank() }
                 ?.mapIndexed { idx, dto -> dto.toTrackItem(idx, MoodFilter.ALL, categoryId ?: "electronic") }
                 .orEmpty()
-            if (audius.isNotEmpty()) {
+            val audiusArtists = withAudiusFailover { api -> api.searchUsers(query = trimmed, limit = 6).data }
+                .getOrNull()
+                ?.mapIndexed { idx, user -> user.toArtistDetail(idx, emptyList()) }
+                .orEmpty()
+            if (audius.isNotEmpty() || audiusArtists.isNotEmpty()) {
                 registerKnownTracks(audius)
-                return@withContext mergeWithLocalDownloads(audius)
+                val merged = mergeWithLocalDownloads(audius)
+                return@withContext SearchResultsBundle(
+                    topResult = merged.firstOrNull()?.let { SearchTopResult.Track(it) }
+                        ?: audiusArtists.firstOrNull()?.let { SearchTopResult.Artist(it) },
+                    tracks = merged,
+                    artists = audiusArtists
+                )
             }
 
-            // 4. Offline Fallback
-            SonaraSampleCatalog.allTracks.filter {
+            // 5. Offline Fallback
+            val offlineTracks = SonaraSampleCatalog.allTracks.filter {
                 it.title.contains(trimmed, true) || it.artist.contains(trimmed, true)
             }
+            SearchResultsBundle(
+                topResult = offlineTracks.firstOrNull()?.let { SearchTopResult.Track(it) },
+                tracks = offlineTracks
+            )
         }
 
-    suspend fun searchArtists(query: String): List<ArtistDetail> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        val ytmArtists = runCatching { innerTubeClient.search(query, songsOnlyFallback = false).artists }
-            .getOrDefault(emptyList())
-        if (ytmArtists.isNotEmpty()) {
-            ytmArtists.forEach { hydratedArtistsCache.putIfAbsent(it.id, it) }
-            return@withContext ytmArtists
+    suspend fun loadMoreSearchSongs(continuationToken: String): ArtistSongsPage =
+        withContext(Dispatchers.IO) {
+            if (continuationToken.isBlank()) return@withContext ArtistSongsPage()
+            val page = runCatching { innerTubeClient.searchSongsContinuation(continuationToken) }.getOrNull()
+                ?: return@withContext ArtistSongsPage()
+            if (page.tracks.isNotEmpty()) {
+                registerKnownTracks(page.tracks)
+            }
+            ArtistSongsPage(
+                tracks = mergeWithLocalDownloads(page.tracks),
+                continuationToken = page.continuationToken
+            )
         }
 
-        val audiusArtists = withAudiusFailover { api -> api.searchUsers(query = query, limit = 8).data }
-            .getOrNull()
-            ?.mapIndexed { idx, user -> user.toArtistDetail(idx, emptyList()) }
-            .orEmpty()
-        audiusArtists
+    suspend fun fetchArtistSongsPage(
+        artist: ArtistDetail,
+        continuationToken: String? = null
+    ): ArtistSongsPage = withContext(Dispatchers.IO) {
+        val browseId = artist.allSongsBrowseId
+        if (!browseId.isNullOrBlank()) {
+            val page = runCatching {
+                innerTubeClient.fetchArtistSongsPage(
+                    browseId = browseId,
+                    params = artist.allSongsParams,
+                    continuationToken = continuationToken
+                )
+            }.getOrNull()
+            if (page != null && page.tracks.isNotEmpty()) {
+                registerKnownTracks(page.tracks)
+                return@withContext ArtistSongsPage(
+                    tracks = mergeWithLocalDownloads(page.tracks),
+                    continuationToken = page.continuationToken
+                )
+            }
+        }
+        if (continuationToken == null) {
+            val searchMatches = searchTracks("${artist.name} songs")
+                .distinctBy { it.id }
+            val merged = (artist.popularTracks + searchMatches).distinctBy { it.id }
+            return@withContext ArtistSongsPage(tracks = merged, continuationToken = null)
+        }
+        ArtistSongsPage()
     }
+
+    suspend fun searchTracks(query: String, categoryId: String? = null): List<TrackItem> =
+        searchGlobalCatalog(query, categoryId).tracks
+
+    suspend fun searchArtists(query: String): List<ArtistDetail> =
+        searchGlobalCatalog(query, null).artists
 
     suspend fun fetchArtistDetail(artistId: String): ArtistDetail = withContext(Dispatchers.IO) {
         val localMatch = SonaraSampleCatalog.artists.firstOrNull { it.id == artistId }
@@ -510,21 +704,25 @@ class MusicRepository(
         if (trackId.startsWith("ytm_")) {
             val videoId = trackId.removePrefix("ytm_")
             resolved = resolveVideoStreamWithFailover(videoId, quality, skipInnerTube = forceRefresh)
-            // Audius backup if InnerTube, Piped, and Invidious all failed
+            // Smart alternate-audio fallback if primary videoId is blocked/restricted/dead
+            if (resolved == null && track != null) {
+                resolved = resolveViaAlternateAudioSearch(track, excludeVideoId = videoId, quality = quality)
+            }
+            // Audius backup if InnerTube, Piped, Invidious, and alternate matches all failed
             if (resolved == null && track != null) {
                 resolved = resolveViaAudiusFallback(track.title, track.artist)
             }
         } else if (trackId.startsWith("t_")) {
-            // 4B. Legacy Sample Track ID: resolve via InnerTube / Piped / Invidious search, then Audius
+            // 4B. Legacy Sample Track ID: race InnerTube / Piped / Invidious search matches, then Audius
             val query = track?.let { "${it.title} ${it.artist}" }.orEmpty()
             if (query.isNotBlank()) {
-                val candidateIds = findCandidateVideoIds(query).take(2)
-                candidateIds.firstOrNull()?.let { firstVid ->
-                    resolved = resolveVideoStreamWithFailover(firstVid, quality, skipInnerTube = forceRefresh)
+                val candidateIds = findCandidateVideoIds(query).take(3)
+                for (vid in candidateIds) {
+                    resolved = resolveVideoStreamWithFailover(vid, quality, skipInnerTube = forceRefresh)
+                    if (resolved != null) break
                 }
-                if (resolved == null && !forceRefresh && candidateIds.size > 1) {
-                    // Only try alternate videoId via InnerTube in case candidate #1 was region/age restricted
-                    resolved = innerTubeClient.resolveAudioStreamUrl(candidateIds[1], quality)
+                if (resolved == null && track != null) {
+                    resolved = resolveViaAlternateAudioSearch(track, excludeVideoId = candidateIds.firstOrNull(), quality = quality)
                 }
                 if (resolved == null && track != null) {
                     resolved = resolveViaAudiusFallback(track.title, track.artist)
@@ -544,19 +742,19 @@ class MusicRepository(
             } else {
                 val rotatedApi = runCatching { hostManager.rotateHostAndGetApi() }.getOrNull()
                 if (rotatedApi != null) {
-                    resolved = ResolvedAudioStream(
-                        url = hostManager.buildStreamUrl(trackId),
-                        mimeType = "audio/mpeg",
-                        bitrateBps = 192_000,
-                        userAgent = "SONARA/1.0 Android"
-                    )
+                    val rotatedUrl = hostManager.buildStreamUrl(trackId)
+                    if (isStreamReachable(rotatedUrl)) {
+                        resolved = ResolvedAudioStream(
+                            url = rotatedUrl,
+                            mimeType = "audio/mpeg",
+                            bitrateBps = 192_000,
+                            userAgent = "SONARA/1.0 Android"
+                        )
+                    }
                 }
                 if (resolved == null && track != null) {
-                    val candidateIds = findCandidateVideoIds("${track.title} ${track.artist}").take(1)
-                    for (vid in candidateIds) {
-                        resolved = resolveVideoStreamWithFailover(vid, quality, skipInnerTube = false)
-                        if (resolved != null) break
-                    }
+                    resolved = resolveViaAlternateAudioSearch(track, excludeVideoId = null, quality = quality)
+                        ?: resolveViaAudiusFallback(track.title, track.artist)
                 }
             }
         }
@@ -573,18 +771,55 @@ class MusicRepository(
         skipInnerTube: Boolean = false
     ): ResolvedAudioStream? {
         if (!skipInnerTube) {
-            innerTubeClient.resolveAudioStreamUrl(videoId, quality)?.let { return it }
-            Log.w("MusicRepository", "Direct InnerTube failed for $videoId, trying Piped")
+            raceFirstNonNull(
+                listOf(
+                    { innerTubeClient.resolveAudioStreamUrl(videoId, quality) },
+                    { pipedManager.resolveAudioStream(videoId, quality) },
+                    { invidiousClient.resolveAudioStream(videoId, quality) }
+                )
+            )?.let { return it }
+            Log.w("MusicRepository", "Concurrent stream race returned null for $videoId")
         } else {
-            Log.w("MusicRepository", "Force-refresh skipping InnerTube for $videoId, rotating to Piped/Invidious")
-        }
-        pipedManager.resolveAudioStream(videoId, quality)?.let { return it }
-        Log.w("MusicRepository", "Piped failed for $videoId, trying Invidious")
-        invidiousClient.resolveAudioStream(videoId, quality)?.let { return it }
-        if (skipInnerTube) {
+            Log.w("MusicRepository", "Force-refresh racing Piped/Invidious first for $videoId")
+            raceFirstNonNull(
+                listOf(
+                    { pipedManager.resolveAudioStream(videoId, quality) },
+                    { invidiousClient.resolveAudioStream(videoId, quality) }
+                )
+            )?.let { return it }
             innerTubeClient.resolveAudioStreamUrl(videoId, quality)?.let { return it }
         }
         return null
+    }
+
+    private suspend fun resolveViaAlternateAudioSearch(
+        track: TrackItem,
+        excludeVideoId: String?,
+        quality: AudioQualityOption
+    ): ResolvedAudioStream? {
+        val cleanTitle = track.title
+            .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
+            .substringBefore("|")
+            .trim()
+        val cleanArtist = track.artist
+            .substringBefore(",")
+            .substringBefore("&")
+            .trim()
+        val altQuery = listOf(cleanTitle, cleanArtist, "audio")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (altQuery.isBlank()) return null
+
+        val altIds = findCandidateVideoIds(altQuery)
+            .filter { it != excludeVideoId }
+            .take(2)
+        if (altIds.isEmpty()) return null
+
+        return raceFirstNonNull(
+            altIds.map { altVid ->
+                suspend { resolveVideoStreamWithFailover(altVid, quality, skipInnerTube = false) }
+            }
+        )
     }
 
     private suspend fun findCandidateVideoIds(query: String): List<String> {
@@ -611,8 +846,9 @@ class MusicRepository(
 
     private val fastProbeClient: OkHttpClient by lazy {
         hostManager.okHttpClient.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -876,7 +1112,7 @@ class MusicRepository(
             durationSeconds = dur,
             durationLabel = "$mins:${secs.toString().padStart(2, '0')}",
             artworkRes = fallbackArtworkForIndex(index),
-            artworkUrl = thumbnail,
+            artworkUrl = ArtworkUrlHelper.normalizeArtworkUrl(thumbnail),
             streamUrl = null,
             artistId = channelId?.let { "ytm_artist_$it" } ?: "art_aether_vox",
             sourceKind = TrackSourceKind.ONLINE,
@@ -906,7 +1142,7 @@ class MusicRepository(
             durationSeconds = dur,
             durationLabel = "$mins:${secs.toString().padStart(2, '0')}",
             artworkRes = fallbackArtworkForIndex(index),
-            artworkUrl = artwork?.bestUrl() ?: user?.profilePicture?.bestUrl(),
+            artworkUrl = ArtworkUrlHelper.normalizeArtworkUrl(artwork?.bestUrl() ?: user?.profilePicture?.bestUrl()),
             streamUrl = hostManager.buildStreamUrl(id),
             artistId = user?.id?.takeIf { it.isNotBlank() } ?: "art_aether_vox",
             sourceKind = TrackSourceKind.ONLINE,
@@ -919,6 +1155,7 @@ class MusicRepository(
 
     private fun AudiusUserDto.toArtistDetail(index: Int, tracks: List<TrackItem>): ArtistDetail {
         val followersFormatted = formatCompactCount(followerCount)
+        val normalizedPortrait = ArtworkUrlHelper.normalizeArtworkUrl(profilePicture?.bestUrl())
         return ArtistDetail(
             id = id,
             name = name.ifBlank { handle },
@@ -927,7 +1164,7 @@ class MusicRepository(
             monthlyListenersLabelAr = "$followersFormatted متابع",
             isVerified = isVerified,
             portraitRes = fallbackArtworkForIndex(index),
-            portraitUrl = profilePicture?.bestUrl(),
+            portraitUrl = normalizedPortrait,
             popularTracks = tracks,
             albums = listOf(
                 ArtistAlbumSummary(
@@ -936,7 +1173,7 @@ class MusicRepository(
                     year = 2026,
                     songCount = trackCount.coerceAtLeast(tracks.size),
                     artworkRes = R.drawable.art_cover_neon_horizon,
-                    artworkUrl = profilePicture?.bestUrl(),
+                    artworkUrl = normalizedPortrait,
                     collectionId = "col_neon_horizon"
                 )
             )
@@ -954,7 +1191,7 @@ class MusicRepository(
             metadataLabel = "${if (isAlbum) "Album" else "Playlist"} • ${mappedTracks.size.coerceAtLeast(trackCount)} tracks",
             metadataLabelAr = "${if (isAlbum) "ألبوم" else "قائمة تشغيل"} • ${mappedTracks.size.coerceAtLeast(trackCount)} مقطوعة",
             artworkRes = fallbackArtworkForIndex(index),
-            artworkUrl = artwork?.bestUrl() ?: user?.profilePicture?.bestUrl(),
+            artworkUrl = ArtworkUrlHelper.normalizeArtworkUrl(artwork?.bestUrl() ?: user?.profilePicture?.bestUrl()),
             tracks = mappedTracks
         )
     }

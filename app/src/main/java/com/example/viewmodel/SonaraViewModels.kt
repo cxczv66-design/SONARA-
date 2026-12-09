@@ -14,6 +14,8 @@ import com.example.data.SonaraSampleCatalog
 import com.example.data.SonaraUserPreferences
 import com.example.data.local.DownloadEntity
 import com.example.data.local.LocalAudioScanner
+import androidx.compose.runtime.Immutable
+import com.example.data.repository.SearchResultsBundle
 import com.example.model.ArtistDetail
 import com.example.model.AudioQualityOption
 import com.example.model.CollectionDetail
@@ -28,6 +30,8 @@ import com.example.model.MiniPlayerMode
 import com.example.model.MoodFilter
 import com.example.model.RepeatMode
 import com.example.model.SearchCategory
+import com.example.model.SearchFilterPill
+import com.example.model.SearchTopResult
 import com.example.model.TrackItem
 import com.example.model.TrackSourceKind
 import com.example.model.UserProfile
@@ -37,7 +41,9 @@ import com.example.player.Media3PlaybackSnapshot
 import com.example.player.PlaybackClient
 import com.example.player.SonaraAudioSessionBridge
 import com.example.updater.UpdateUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,9 +54,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
+@Immutable
 data class PlaybackUiState(
     val currentTrack: TrackItem = SonaraSampleCatalog.allTracks[1],
     val isPlaying: Boolean = false,
@@ -73,6 +81,7 @@ data class PlaybackUiState(
     val playbackError: String? = null
 )
 
+@Immutable
 data class HomeUiState(
     val selectedMood: MoodFilter = MoodFilter.ALL,
     val carouselCards: List<FeaturedCarouselCard> = SonaraSampleCatalog.featuredCarousel,
@@ -81,15 +90,32 @@ data class HomeUiState(
     val isLoading: Boolean = false
 )
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val recentSearches: List<String> = listOf("Night Drive", "Lumina", "Chill"),
     val categories: List<SearchCategory> = SonaraSampleCatalog.searchCategories,
     val selectedCategoryId: String? = null,
+    val selectedFilterPill: SearchFilterPill = SearchFilterPill.ALL,
+    val topResult: SearchTopResult? = null,
     val filteredTracks: List<TrackItem> = emptyList(),
-    val isSearching: Boolean = false
+    val artists: List<ArtistDetail> = emptyList(),
+    val collections: List<CollectionDetail> = emptyList(),
+    val songsContinuationToken: String? = null,
+    val isSearching: Boolean = false,
+    val isLoadingMore: Boolean = false
 )
 
+@Immutable
+data class ArtistAllSongsUiState(
+    val artistId: String = "",
+    val tracks: List<TrackItem> = emptyList(),
+    val continuationToken: String? = null,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false
+)
+
+@Immutable
 data class LibraryUiState(
     val selectedFilter: LibraryFilter = LibraryFilter.ALL,
     val likedSongsCount: Int = 0,
@@ -100,6 +126,7 @@ data class LibraryUiState(
     val deviceTracks: List<TrackItem> = emptyList()
 )
 
+@Immutable
 data class DownloadsUiState(
     val selectedFilter: DownloadsFilter = DownloadsFilter.ALL,
     val totalTracksCount: Int = 0,
@@ -203,23 +230,34 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _searchQueryFlow = MutableStateFlow("")
     private val _searchCategoryFlow = MutableStateFlow<String?>(null)
-    private val _searchResultsFlow = MutableStateFlow<List<TrackItem>>(emptyList())
+    private val _searchFilterPillFlow = MutableStateFlow(SearchFilterPill.ALL)
+    private val _searchBundleFlow = MutableStateFlow(SearchResultsBundle())
     private val _isSearchingFlow = MutableStateFlow(false)
+    private val _isLoadingMoreSearchFlow = MutableStateFlow(false)
 
     val searchState: StateFlow<SearchUiState> = combine(
         _searchQueryFlow,
         _searchCategoryFlow,
-        _searchResultsFlow,
-        _isSearchingFlow,
-        musicRepo.recentSearchesFlow
-    ) { query, cat, results, searching, recents ->
+        _searchFilterPillFlow,
+        _searchBundleFlow,
+        combine(_isSearchingFlow, _isLoadingMoreSearchFlow, musicRepo.recentSearchesFlow) { s, lm, recents ->
+            Triple(s, lm, recents)
+        }
+    ) { query, cat, filterPill, bundle, triple ->
+        val (searching, loadingMore, recents) = triple
         SearchUiState(
             query = query,
             recentSearches = recents.ifEmpty { listOf("Night Drive", "Lumina", "Chill") },
             categories = SonaraSampleCatalog.searchCategories,
             selectedCategoryId = cat,
-            filteredTracks = results,
-            isSearching = searching
+            selectedFilterPill = filterPill,
+            topResult = bundle.topResult,
+            filteredTracks = bundle.tracks,
+            artists = bundle.artists,
+            collections = bundle.collections,
+            songsContinuationToken = bundle.songsContinuationToken,
+            isSearching = searching,
+            isLoadingMore = loadingMore
         )
     }.stateIn(
         scope = viewModelScope,
@@ -227,9 +265,12 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = SearchUiState()
     )
 
+    private val _artistAllSongsState = MutableStateFlow(ArtistAllSongsUiState())
+    val artistAllSongsState: StateFlow<ArtistAllSongsUiState> = _artistAllSongsState.asStateFlow()
+
     private val _selectedLibraryFilter = MutableStateFlow(LibraryFilter.ALL)
     private val _selectedDownloadsFilter = MutableStateFlow(DownloadsFilter.ALL)
-    private val _hasAudioPermission = MutableStateFlow(LocalAudioScanner.hasAudioPermission(appContext))
+    private val _hasAudioPermission = MutableStateFlow(false)
     private val _localDeviceTracks = MutableStateFlow<List<TrackItem>>(emptyList())
 
     private val _remoteCollections = MutableStateFlow<List<CollectionDetail>>(SonaraSampleCatalog.collections)
@@ -475,14 +516,21 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
-        playbackClient.connect()
         observeAudioSessionForEqualizer()
         observeSavedQueueOnce()
         observeDebouncedSearch()
+        observeQueuePrefetch()
         observePreferenceEffects()
-        loadHomeCatalog(MoodFilter.ALL)
-        refreshLocalAudioIfPermitted()
-        updateManager.checkOnStartupIfNeeded()
+        viewModelScope.launch {
+            delay(180L)
+            playbackClient.connect()
+            loadHomeCatalog(MoodFilter.ALL)
+            refreshLocalAudioIfPermitted()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(500L)
+            updateManager.checkOnStartupIfNeeded()
+        }
     }
 
     private fun observeAudioSessionForEqualizer() {
@@ -551,14 +599,49 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
                 .distinctUntilChanged()
                 .collect { (query, cat) ->
                     if (query.isBlank() && cat == null) {
-                        _searchResultsFlow.value = emptyList()
+                        _searchBundleFlow.value = SearchResultsBundle()
                         _isSearchingFlow.value = false
                     } else {
                         _isSearchingFlow.value = true
-                        val results = musicRepo.searchTracks(query, cat)
-                        registerTracks(results)
-                        _searchResultsFlow.value = results
+                        val bundle = musicRepo.searchGlobalCatalog(query, cat)
+                        registerTracks(bundle.tracks)
+                        if (bundle.artists.isNotEmpty()) {
+                            _artistsCache.update { existing ->
+                                (existing + bundle.artists).distinctBy { it.id }
+                            }
+                        }
+                        if (bundle.collections.isNotEmpty()) {
+                            _remoteCollections.update { existing ->
+                                (existing + bundle.collections).distinctBy { it.id }
+                            }
+                        }
+                        _searchBundleFlow.value = bundle
                         _isSearchingFlow.value = false
+                        musicRepo.prefetchStreams(
+                            bundle.tracks.take(4),
+                            userPreferences.value.audioQuality
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun observeQueuePrefetch() {
+        viewModelScope.launch {
+            playbackClient.snapshot
+                .distinctUntilChanged { a, b ->
+                    a.currentMediaId == b.currentMediaId && a.queueMediaIds == b.queueMediaIds
+                }
+                .collect { snap ->
+                    val mediaIds = snap.queueMediaIds
+                    val activeIdx = snap.currentMediaId?.let { mediaIds.indexOf(it) } ?: -1
+                    if (activeIdx >= 0 && activeIdx + 1 < mediaIds.size) {
+                        val nextTwo = mediaIds.drop(activeIdx + 1)
+                            .take(2)
+                            .mapNotNull { knownTracksById[it] ?: musicRepo.getKnownTrack(it) }
+                        if (nextTwo.isNotEmpty()) {
+                            musicRepo.prefetchStreams(nextTwo, userPreferences.value.audioQuality)
+                        }
                     }
                 }
         }
@@ -569,6 +652,7 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
             _homeState.update { it.copy(selectedMood = mood, isLoading = true) }
             val trending = musicRepo.fetchTrendingTracks(moodFilter = mood)
             registerTracks(trending)
+            musicRepo.prefetchStreams(trending.take(5), userPreferences.value.audioQuality)
             val carousel = musicRepo.fetchFeaturedCarousel(mood)
             val remoteCols = musicRepo.fetchTrendingCollections()
             remoteCols.forEach { registerTracks(it.tracks) }
@@ -715,6 +799,10 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
         updateManager.dismissDialog()
     }
 
+    fun openUpdateDialogFromNotification() {
+        updateManager.openDialogFromNotification()
+    }
+
     // --- Playback Controls (Media3 ExoPlayer + MediaSession) ---
     fun togglePlayPause() {
         val snap = playbackClient.snapshot.value
@@ -778,16 +866,19 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (tracks.isEmpty()) return
         val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
+        val startTrack = tracks[safeStart]
         registerTracks(tracks)
-        _selectedTrackFallback.value = tracks[safeStart]
+        _selectedTrackFallback.value = startTrack
         _queueSourceTitle.value = sourceTitle
         _queueFallback.value = tracks.filterIndexed { idx, _ -> idx != safeStart }
+        playbackClient.beginOptimisticTrackTransition(startTrack.id)
 
         val activeQuality = userPreferences.value.audioQuality
         viewModelScope.launch {
-            // Pre-warm the active track's stream into shared cache; remaining tracks resolve lazily
+            // Pre-warm active track + next 2 queue tracks; remaining tracks resolve lazily
             // via SonaraPlaybackService's ResolvingDataSource when played or skipped from lock screen.
-            val startTrack = tracks[safeStart]
+            val nextUp = tracks.drop(safeStart + 1).take(2)
+            musicRepo.prefetchStreams(nextUp, activeQuality)
             val startUri = musicRepo.resolvePlayableUri(startTrack, quality = activeQuality)
             val paired = tracks.mapIndexed { idx, track ->
                 val uri = if (idx == safeStart) {
@@ -903,6 +994,32 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
         _searchCategoryFlow.value = if (_searchCategoryFlow.value == categoryId) null else categoryId
     }
 
+    fun selectSearchFilterPill(pill: SearchFilterPill) {
+        _searchFilterPillFlow.value = pill
+    }
+
+    fun loadMoreSearchSongs() {
+        val token = _searchBundleFlow.value.songsContinuationToken ?: return
+        if (_isLoadingMoreSearchFlow.value) return
+        _isLoadingMoreSearchFlow.value = true
+        viewModelScope.launch {
+            try {
+                val page = musicRepo.loadMoreSearchSongs(token)
+                if (page.tracks.isNotEmpty()) {
+                    registerTracks(page.tracks)
+                }
+                _searchBundleFlow.update { current ->
+                    current.copy(
+                        tracks = (current.tracks + page.tracks).distinctBy { it.id },
+                        songsContinuationToken = page.continuationToken
+                    )
+                }
+            } finally {
+                _isLoadingMoreSearchFlow.value = false
+            }
+        }
+    }
+
     fun addSearchHistoryTerm(term: String) {
         viewModelScope.launch {
             musicRepo.addRecentSearch(term)
@@ -920,10 +1037,12 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshLocalAudioIfPermitted() {
-        val granted = LocalAudioScanner.hasAudioPermission(appContext)
-        _hasAudioPermission.value = granted
-        if (!granted) return
         viewModelScope.launch {
+            val granted = withContext(Dispatchers.IO) {
+                LocalAudioScanner.hasAudioPermission(appContext)
+            }
+            _hasAudioPermission.value = granted
+            if (!granted) return@launch
             val localTracks = LocalAudioScanner.scanDeviceAudio(appContext)
             registerTracks(localTracks)
             _localDeviceTracks.value = localTracks
@@ -1016,6 +1135,46 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
             _artistsCache.update { list ->
                 val filtered = list.filterNot { it.id == fetched.id }
                 listOf(fetched) + filtered
+            }
+        }
+    }
+
+    fun loadArtistAllSongs(artist: ArtistDetail) {
+        val current = _artistAllSongsState.value
+        if (current.artistId == artist.id && current.tracks.isNotEmpty() && !current.isLoading) return
+        _artistAllSongsState.value = ArtistAllSongsUiState(
+            artistId = artist.id,
+            tracks = artist.popularTracks,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            val page = musicRepo.fetchArtistSongsPage(artist, continuationToken = null)
+            val combined = (artist.popularTracks + page.tracks).distinctBy { it.id }
+            registerTracks(combined)
+            _artistAllSongsState.value = ArtistAllSongsUiState(
+                artistId = artist.id,
+                tracks = combined,
+                continuationToken = page.continuationToken,
+                isLoading = false
+            )
+        }
+    }
+
+    fun loadMoreArtistSongs(artist: ArtistDetail) {
+        val current = _artistAllSongsState.value
+        val token = current.continuationToken ?: return
+        if (current.isLoadingMore || current.artistId != artist.id) return
+        _artistAllSongsState.update { it.copy(isLoadingMore = true) }
+        viewModelScope.launch {
+            val page = musicRepo.fetchArtistSongsPage(artist, continuationToken = token)
+            val combined = (current.tracks + page.tracks).distinctBy { it.id }
+            registerTracks(page.tracks)
+            _artistAllSongsState.update {
+                it.copy(
+                    tracks = combined,
+                    continuationToken = page.continuationToken,
+                    isLoadingMore = false
+                )
             }
         }
     }

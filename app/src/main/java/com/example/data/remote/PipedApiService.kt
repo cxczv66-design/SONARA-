@@ -46,22 +46,46 @@ interface PipedApiService {
 class PipedInstanceManager(
     baseOkHttpClient: OkHttpClient
 ) {
-    private val fastClient: OkHttpClient = baseOkHttpClient.newBuilder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val fastClient: OkHttpClient by lazy {
+        baseOkHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
+    private val moshi: Moshi by lazy {
+        Moshi.Builder()
+            .addLast(KotlinJsonAdapterFactory())
+            .build()
+    }
 
     private val mutex = Mutex()
     private var instanceUrls: List<String> = emptyList()
     private var currentIndex = 0
     private var cachedService: Pair<String, PipedApiService>? = null
     private val failedUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private suspend fun healthyCandidateUrls(limit: Int = 3): List<String> = mutex.withLock {
+        if (instanceUrls.isEmpty()) {
+            instanceUrls = discoverInstances()
+            currentIndex = 0
+        }
+        val now = System.currentTimeMillis()
+        val ordered = List(instanceUrls.size) { offset ->
+            instanceUrls[(currentIndex + offset) % instanceUrls.size]
+        }.filter { (failedUntilMs[it] ?: 0L) <= now }
+        ordered.take(limit)
+    }
+
+    private suspend fun markSuccess(baseUrl: String) = mutex.withLock {
+        val raw = baseUrl.trimEnd('/')
+        failedUntilMs.remove(raw)
+        val idx = instanceUrls.indexOf(raw)
+        if (idx >= 0) currentIndex = idx
+    }
 
     private suspend fun nextHealthyService(rotate: Boolean = false): Pair<String, PipedApiService> = mutex.withLock {
         if (instanceUrls.isEmpty()) {
@@ -89,15 +113,19 @@ class PipedInstanceManager(
         if (existing != null && existing.first == base) {
             return existing
         }
-        val api = Retrofit.Builder()
-            .baseUrl(base)
+        val api = createServiceForBase(base)
+        val pair = base to api
+        cachedService = pair
+        pair
+    }
+
+    private fun createServiceForBase(baseWithSlash: String): PipedApiService {
+        return Retrofit.Builder()
+            .baseUrl(baseWithSlash)
             .client(fastClient)
             .addConverterFactory(MoshiConverterFactory.create(moshi))
             .build()
             .create(PipedApiService::class.java)
-        val pair = base to api
-        cachedService = pair
-        pair
     }
 
     private suspend fun <T> withFailover(block: suspend (PipedApiService) -> T): T? {
@@ -127,33 +155,46 @@ class PipedInstanceManager(
         val cleanId = videoId.removePrefix("ytm_").trim()
         if (cleanId.isBlank()) return@withContext null
 
-        val response = withFailover { api ->
-            val streams = api.getStreams(cleanId)
-            val valid = streams.audioStreams.orEmpty().any {
-                !it.url.isNullOrBlank() && it.videoOnly != true
-            }
-            if (!valid) throw IllegalStateException("Empty audioStreams")
-            streams
-        } ?: return@withContext null
+        val candidatesBaseUrls = healthyCandidateUrls(limit = 3)
+        if (candidatesBaseUrls.isEmpty()) return@withContext null
 
-        val candidates = response.audioStreams
-            .orEmpty()
-            .filter { stream ->
-                val url = stream.url.orEmpty()
-                val mime = stream.mimeType.orEmpty().lowercase()
-                url.startsWith("http") &&
-                    stream.videoOnly != true &&
-                    mime.startsWith("audio/")
+        val tasks = candidatesBaseUrls.map { rawBase ->
+            suspend {
+                try {
+                    val baseSlash = rawBase.trimEnd('/') + "/"
+                    val api = createServiceForBase(baseSlash)
+                    val streams = api.getStreams(cleanId)
+                    val candidates = streams.audioStreams
+                        .orEmpty()
+                        .filter { stream ->
+                            val url = stream.url.orEmpty()
+                            val mime = stream.mimeType.orEmpty().lowercase()
+                            url.startsWith("http") &&
+                                stream.videoOnly != true &&
+                                mime.startsWith("audio/")
+                        }
+                    val chosen = selectBestPipedStream(candidates, quality)
+                    if (chosen != null && !chosen.url.isNullOrBlank()) {
+                        markSuccess(rawBase)
+                        ResolvedAudioStream(
+                            url = chosen.url,
+                            mimeType = chosen.mimeType ?: "audio/mp4",
+                            bitrateBps = chosen.bitrate ?: 128_000,
+                            userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36"
+                        )
+                    } else {
+                        failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+                        null
+                    }
+                } catch (e: Exception) {
+                    failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+                    Log.d("PipedInstanceManager", "Piped race $rawBase failed: ${e.message}")
+                    null
+                }
             }
-        if (candidates.isEmpty()) return@withContext null
+        }
 
-        val chosen = selectBestPipedStream(candidates, quality) ?: return@withContext null
-        ResolvedAudioStream(
-            url = chosen.url!!,
-            mimeType = chosen.mimeType ?: "audio/mp4",
-            bitrateBps = chosen.bitrate ?: 128_000,
-            userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36"
-        )
+        raceFirstNonNull(tasks)
     }
 
     suspend fun searchSongs(query: String): List<PipedSearchItemDto> = withContext(Dispatchers.IO) {

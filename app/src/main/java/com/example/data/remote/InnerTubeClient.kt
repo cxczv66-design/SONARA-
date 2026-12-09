@@ -4,9 +4,11 @@ import android.util.Log
 import com.example.R
 import com.example.model.ArtistAlbumSummary
 import com.example.model.ArtistDetail
+import com.example.model.ArtworkUrlHelper
 import com.example.model.AudioQualityOption
 import com.example.model.CollectionDetail
 import com.example.model.MoodFilter
+import com.example.model.SearchTopResult
 import com.example.model.TrackItem
 import com.example.model.TrackSourceKind
 import kotlinx.coroutines.Dispatchers
@@ -20,11 +22,20 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 data class InnerTubeSearchBundle(
     val tracks: List<TrackItem>,
     val artists: List<ArtistDetail>,
-    val collections: List<CollectionDetail>
+    val collections: List<CollectionDetail>,
+    val topResult: SearchTopResult? = null,
+    val songsContinuationToken: String? = null
+)
+
+data class InnerTubeArtistSongsPage(
+    val tracks: List<TrackItem>,
+    val continuationToken: String? = null
 )
 
 data class InnerTubeHomeFeed(
@@ -35,9 +46,18 @@ data class InnerTubeHomeFeed(
 class InnerTubeClient(
     private val okHttpClient: OkHttpClient
 ) {
+    private val racingOkHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(4500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     @Volatile
     private var cachedVisitorData: String? = null
+    private val clientFailedUntilMs = ConcurrentHashMap<String, Long>()
 
     private fun getOrFetchVisitorData(): String? {
         cachedVisitorData?.let { return it }
@@ -64,7 +84,7 @@ class InnerTubeClient(
                 .header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
-            okHttpClient.newCall(req).execute().use { resp ->
+            racingOkHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val text = resp.body?.string() ?: return@use null
                 JSONObject(text).optJSONObject("responseContext")?.optString("visitorData")
@@ -84,58 +104,76 @@ class InnerTubeClient(
         val cleanId = videoId.removePrefix("ytm_").trim()
         if (cleanId.isBlank()) return@withContext null
 
-        // 1. ANDROID_VR (unencrypted direct adaptiveFormats without JS n-sig/cipher)
-        requestPlayerStream(
-            endpoint = YT_PLAYER_URL,
-            videoId = cleanId,
-            clientId = "28",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.65.10",
-            userAgent = ANDROID_VR_UA,
-            extraClientFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "androidSdkVersion" to 32,
-                "osName" to "Android",
-                "osVersion" to "12L"
+        val now = System.currentTimeMillis()
+        val primaryClients = listOf(
+            PlayerClientSpec(
+                endpoint = YT_PLAYER_URL,
+                clientId = "28",
+                clientName = "ANDROID_VR",
+                clientVersion = "1.65.10",
+                userAgent = ANDROID_VR_UA,
+                extraClientFields = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "androidSdkVersion" to 32,
+                    "osName" to "Android",
+                    "osVersion" to "12L"
+                )
             ),
-            quality = quality
-        )?.let { return@withContext it }
-
-        // 2. ANDROID_MUSIC direct adaptive audio formats
-        requestPlayerStream(
-            endpoint = YTM_PLAYER_URL,
-            videoId = cleanId,
-            clientId = "21",
-            clientName = "ANDROID_MUSIC",
-            clientVersion = "8.10.52",
-            userAgent = ANDROID_MUSIC_UA,
-            extraClientFields = mapOf(
-                "androidSdkVersion" to 34,
-                "osName" to "Android",
-                "osVersion" to "14"
+            PlayerClientSpec(
+                endpoint = YTM_PLAYER_URL,
+                clientId = "21",
+                clientName = "ANDROID_MUSIC",
+                clientVersion = "8.10.52",
+                userAgent = ANDROID_MUSIC_UA,
+                extraClientFields = mapOf(
+                    "androidSdkVersion" to 34,
+                    "osName" to "Android",
+                    "osVersion" to "14"
+                )
             ),
-            quality = quality
-        )?.let { return@withContext it }
+            PlayerClientSpec(
+                endpoint = YT_PLAYER_URL,
+                clientId = "5",
+                clientName = "IOS",
+                clientVersion = "20.10.4",
+                userAgent = IOS_UA,
+                extraClientFields = mapOf(
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "osName" to "iOS",
+                    "osVersion" to "18.3.1"
+                )
+            )
+        )
 
-        // 3. IOS direct adaptive audio formats
-        requestPlayerStream(
-            endpoint = YT_PLAYER_URL,
-            videoId = cleanId,
-            clientId = "5",
-            clientName = "IOS",
-            clientVersion = "20.10.4",
-            userAgent = IOS_UA,
-            extraClientFields = mapOf(
-                "deviceMake" to "Apple",
-                "deviceModel" to "iPhone16,2",
-                "osName" to "iOS",
-                "osVersion" to "18.3.1"
-            ),
-            quality = quality
-        )?.let { return@withContext it }
+        val healthyPrimaries = primaryClients.filter { (clientFailedUntilMs[it.clientName] ?: 0L) <= now }
+            .ifEmpty { primaryClients }
 
-        // 4. TVHTML5 embedded player fallback
+        val primaryTasks = healthyPrimaries.map { spec ->
+            suspend {
+                val res = requestPlayerStream(
+                    endpoint = spec.endpoint,
+                    videoId = cleanId,
+                    clientId = spec.clientId,
+                    clientName = spec.clientName,
+                    clientVersion = spec.clientVersion,
+                    userAgent = spec.userAgent,
+                    extraClientFields = spec.extraClientFields,
+                    quality = quality
+                )
+                if (res != null) {
+                    clientFailedUntilMs.remove(spec.clientName)
+                } else {
+                    clientFailedUntilMs[spec.clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+                }
+                res
+            }
+        }
+
+        raceFirstNonNull(primaryTasks)?.let { return@withContext it }
+
+        // 4. TVHTML5 embedded player fallback if primary clients fail or are rate-limited
         requestPlayerStream(
             endpoint = YT_PLAYER_URL,
             videoId = cleanId,
@@ -149,7 +187,16 @@ class InnerTubeClient(
         )
     }
 
-    private fun requestPlayerStream(
+    private data class PlayerClientSpec(
+        val endpoint: String,
+        val clientId: String,
+        val clientName: String,
+        val clientVersion: String,
+        val userAgent: String,
+        val extraClientFields: Map<String, Any>
+    )
+
+    private suspend fun requestPlayerStream(
         endpoint: String,
         videoId: String,
         clientId: String,
@@ -194,7 +241,7 @@ class InnerTubeClient(
                 reqBuilder.header("X-Goog-Visitor-Id", visitorData)
             }
 
-            okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            racingOkHttpClient.executeCancellable(reqBuilder.build()).use { resp ->
                 if (!resp.isSuccessful) {
                     Log.d("InnerTubeClient", "$clientName HTTP ${resp.code} for $videoId")
                     return@use null
@@ -371,52 +418,89 @@ class InnerTubeClient(
     }
 
     suspend fun search(query: String, songsOnlyFallback: Boolean = true): InnerTubeSearchBundle =
-        withContext(Dispatchers.IO) {
+        coroutineScope {
             val trimmed = query.trim()
-            if (trimmed.isEmpty()) return@withContext InnerTubeSearchBundle(emptyList(), emptyList(), emptyList())
+            if (trimmed.isEmpty()) return@coroutineScope InnerTubeSearchBundle(emptyList(), emptyList(), emptyList())
 
+            val primaryJob = async(Dispatchers.IO) {
+                postWebRemix(
+                    endpoint = YTM_SEARCH_URL,
+                    countryCode = "US",
+                    body = JSONObject().apply { put("query", trimmed) }
+                )
+            }
+            val songsJob = if (songsOnlyFallback) {
+                async(Dispatchers.IO) {
+                    postWebRemix(
+                        endpoint = YTM_SEARCH_URL,
+                        countryCode = "US",
+                        body = JSONObject().apply {
+                            put("query", trimmed)
+                            put("params", PARAMS_SEARCH_SONGS)
+                        }
+                    )
+                }
+            } else null
+
+            val root = primaryJob.await()
+            val primaryExtracted = if (root != null) {
+                extractBrowseBundle(root, MoodFilter.ALL)
+            } else {
+                ExtractedBrowseResult(emptyList(), emptyList(), emptyList())
+            }
+
+            val songsRoot = songsJob?.await()
+            val songsExtracted = if (songsRoot != null) {
+                extractBrowseBundle(songsRoot, MoodFilter.ALL)
+            } else {
+                ExtractedBrowseResult(emptyList(), emptyList(), emptyList())
+            }
+
+            val combinedTracks = (songsExtracted.tracks + primaryExtracted.tracks).distinctBy { it.id }
+            val combinedArtists = (primaryExtracted.artists + songsExtracted.artists).distinctBy { it.id }
+            val combinedCols = (primaryExtracted.collections + songsExtracted.collections).distinctBy { it.id }
+            val topResult = primaryExtracted.topResult
+                ?: combinedArtists.firstOrNull()?.let { SearchTopResult.Artist(it) }
+                ?: combinedTracks.firstOrNull()?.let { SearchTopResult.Track(it) }
+                ?: combinedCols.firstOrNull()?.let { SearchTopResult.Collection(it) }
+
+            val merged = InnerTubeSearchBundle(
+                tracks = combinedTracks,
+                artists = combinedArtists,
+                collections = combinedCols,
+                topResult = topResult,
+                songsContinuationToken = songsExtracted.continuationToken ?: primaryExtracted.continuationToken
+            )
+
+            if (merged.tracks.isNotEmpty() || merged.artists.isNotEmpty() || merged.collections.isNotEmpty()) {
+                return@coroutineScope merged
+            }
+
+            // Fallback: Standard YouTube Search API if YTM music.youtube.com returned empty
+            val webTracks = withContext(Dispatchers.IO) { searchStandardYoutubeVideos(trimmed) }
+            InnerTubeSearchBundle(
+                tracks = webTracks,
+                artists = emptyList(),
+                collections = emptyList(),
+                topResult = webTracks.firstOrNull()?.let { SearchTopResult.Track(it) },
+                songsContinuationToken = null
+            )
+        }
+
+    suspend fun searchSongsContinuation(continuationToken: String): InnerTubeArtistSongsPage =
+        withContext(Dispatchers.IO) {
+            val cleanToken = continuationToken.trim()
+            if (cleanToken.isEmpty()) return@withContext InnerTubeArtistSongsPage(emptyList(), null)
             val root = postWebRemix(
                 endpoint = YTM_SEARCH_URL,
                 countryCode = "US",
-                body = JSONObject().apply {
-                    put("query", trimmed)
-                }
-            )
-            val primaryBundle = if (root != null) {
-                val (t, c, a) = extractAllRenderersFromBrowse(root, MoodFilter.ALL)
-                InnerTubeSearchBundle(t, a, c)
-            } else {
-                InnerTubeSearchBundle(emptyList(), emptyList(), emptyList())
-            }
+                body = JSONObject().put("continuation", cleanToken)
+            ) ?: return@withContext InnerTubeArtistSongsPage(emptyList(), null)
 
-            if (primaryBundle.tracks.size >= 5 || !songsOnlyFallback) {
-                return@withContext primaryBundle
-            }
-
-            // Second targeted Songs query if top-level search returned mostly albums/artists
-            val songsRoot = postWebRemix(
-                endpoint = YTM_SEARCH_URL,
-                countryCode = "US",
-                body = JSONObject().apply {
-                    put("query", trimmed)
-                    put("params", PARAMS_SEARCH_SONGS)
-                }
-            ) ?: return@withContext primaryBundle
-
-            val (moreSongs, moreCols, moreArtists) = extractAllRenderersFromBrowse(songsRoot, MoodFilter.ALL)
-            val mergedBundle = InnerTubeSearchBundle(
-                tracks = (primaryBundle.tracks + moreSongs).distinctBy { it.id },
-                artists = (primaryBundle.artists + moreArtists).distinctBy { it.id },
-                collections = (primaryBundle.collections + moreCols).distinctBy { it.id }
-            )
-            if (mergedBundle.tracks.isNotEmpty()) return@withContext mergedBundle
-
-            // Fallback: Standard YouTube Search API if YTM music.youtube.com returned empty
-            val webTracks = searchStandardYoutubeVideos(trimmed)
-            InnerTubeSearchBundle(
-                tracks = webTracks,
-                artists = mergedBundle.artists,
-                collections = mergedBundle.collections
+            val extracted = extractBrowseBundle(root, MoodFilter.ALL)
+            InnerTubeArtistSongsPage(
+                tracks = extracted.tracks,
+                continuationToken = extracted.continuationToken
             )
         }
 
@@ -516,21 +600,31 @@ class InnerTubeClient(
         ).ifBlank { "Global Artist" }
         val portraitUrl = extractBestThumbnail(header?.optJSONObject("thumbnail"))
 
-        val (tracks, collections, _) = extractAllRenderersFromBrowse(root, MoodFilter.ALL)
-        val normalizedTracks = tracks.take(15).map { t ->
+        val extracted = extractBrowseBundle(root, MoodFilter.ALL)
+        val normalizedTracks = extracted.tracks.map { t ->
             if (t.artistId.startsWith("ytm_artist_UC")) t else t.copy(artistId = "ytm_artist_$browseId")
         }
-        val albums = collections.take(10).mapIndexed { idx, col ->
+
+        val allSummaries = extracted.collections.mapIndexed { idx, col ->
+            val meta = col.metadataLabel
+            val type = when {
+                meta.contains("Single", ignoreCase = true) -> "Single"
+                meta.contains("EP", ignoreCase = true) -> "EP"
+                else -> "Album"
+            }
             ArtistAlbumSummary(
                 id = "alb_${col.id}_$idx",
                 title = col.title,
-                year = Regex("(19|20)\\d{2}").find(col.metadataLabel)?.value?.toIntOrNull() ?: 2025,
-                songCount = col.tracks.size.coerceAtLeast(8),
+                year = Regex("(19|20)\\d{2}").find(meta)?.value?.toIntOrNull() ?: 2025,
+                songCount = col.tracks.size.coerceAtLeast(if (type == "Single") 1 else 8),
                 artworkRes = col.artworkRes,
                 artworkUrl = col.artworkUrl ?: portraitUrl,
-                collectionId = col.id
+                collectionId = col.id,
+                releaseType = type
             )
         }
+        val albums = allSummaries.filter { it.releaseType == "Album" }
+        val singles = allSummaries.filter { it.releaseType != "Album" }
 
         ArtistDetail(
             id = "ytm_artist_$browseId",
@@ -542,8 +636,40 @@ class InnerTubeClient(
             portraitRes = R.drawable.art_artist_weeknd,
             portraitUrl = portraitUrl,
             popularTracks = normalizedTracks,
-            albums = albums,
-            isFollowing = false
+            albums = albums.ifEmpty { allSummaries },
+            isFollowing = false,
+            singles = singles,
+            allSongsBrowseId = extracted.allSongsBrowseId,
+            allSongsParams = extracted.allSongsParams
+        )
+    }
+
+    suspend fun fetchArtistSongsPage(
+        browseId: String?,
+        params: String?,
+        continuationToken: String?
+    ): InnerTubeArtistSongsPage = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            val token = continuationToken?.trim()
+            if (!token.isNullOrEmpty()) {
+                put("continuation", token)
+            } else if (!browseId.isNullOrBlank()) {
+                put("browseId", browseId)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+        }
+        if (body.length() == 0) return@withContext InnerTubeArtistSongsPage(emptyList(), null)
+
+        val root = postWebRemix(
+            endpoint = YTM_BROWSE_URL,
+            countryCode = "US",
+            body = body
+        ) ?: return@withContext InnerTubeArtistSongsPage(emptyList(), null)
+
+        val extracted = extractBrowseBundle(root, MoodFilter.ALL)
+        InnerTubeArtistSongsPage(
+            tracks = extracted.tracks,
+            continuationToken = extracted.continuationToken
         )
     }
 
@@ -653,6 +779,16 @@ class InnerTubeClient(
 
     // --- Recursive Renderer Extraction ---
 
+    private data class ExtractedBrowseResult(
+        val tracks: List<TrackItem>,
+        val collections: List<CollectionDetail>,
+        val artists: List<ArtistDetail>,
+        val topResult: SearchTopResult? = null,
+        val continuationToken: String? = null,
+        val allSongsBrowseId: String? = null,
+        val allSongsParams: String? = null
+    )
+
     private fun extractAllRenderersFromBrowse(
         root: JSONObject,
         moodFilter: MoodFilter,
@@ -660,13 +796,74 @@ class InnerTubeClient(
         defaultArtistName: String? = null,
         defaultArtworkUrl: String? = null
     ): Triple<List<TrackItem>, List<CollectionDetail>, List<ArtistDetail>> {
+        val bundle = extractBrowseBundle(
+            root = root,
+            moodFilter = moodFilter,
+            defaultAlbumTitle = defaultAlbumTitle,
+            defaultArtistName = defaultArtistName,
+            defaultArtworkUrl = defaultArtworkUrl
+        )
+        return Triple(bundle.tracks, bundle.collections, bundle.artists)
+    }
+
+    private fun extractBrowseBundle(
+        root: JSONObject,
+        moodFilter: MoodFilter,
+        defaultAlbumTitle: String? = null,
+        defaultArtistName: String? = null,
+        defaultArtworkUrl: String? = null
+    ): ExtractedBrowseResult {
         val tracks = mutableListOf<TrackItem>()
         val collections = mutableListOf<CollectionDetail>()
         val artists = mutableListOf<ArtistDetail>()
+        var topResult: SearchTopResult? = null
+        var continuationToken: String? = null
+        var allSongsBrowseId: String? = null
+        var allSongsParams: String? = null
+
+        fun captureContinuation(obj: JSONObject) {
+            if (continuationToken != null) return
+            obj.optJSONObject("continuationItemRenderer")
+                ?.optJSONObject("continuationEndpoint")
+                ?.optJSONObject("continuationCommand")
+                ?.optString("token")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { continuationToken = it }
+
+            if (continuationToken == null) {
+                val contArr = obj.optJSONArray("continuations")
+                if (contArr != null) {
+                    for (i in 0 until contArr.length()) {
+                        val token = contArr.optJSONObject(i)
+                            ?.optJSONObject("nextContinuationData")
+                            ?.optString("continuation")
+                            ?.takeIf { it.isNotBlank() }
+                        if (token != null) {
+                            continuationToken = token
+                            break
+                        }
+                    }
+                }
+            }
+        }
 
         fun walk(node: Any?, indexHint: Int = 0) {
             when (node) {
                 is JSONObject -> {
+                    captureContinuation(node)
+
+                    node.optJSONObject("musicShelfRenderer")?.let { shelf ->
+                        if (allSongsBrowseId == null) {
+                            val bottomEp = shelf.optJSONObject("bottomEndpoint")
+                                ?.optJSONObject("browseEndpoint")
+                            val bId = bottomEp?.optString("browseId").orEmpty()
+                            if (bId.startsWith("VL") || bId.startsWith("MPAD") || bId.startsWith("OLAK")) {
+                                allSongsBrowseId = bId
+                                allSongsParams = bottomEp?.optString("params")?.takeIf { it.isNotBlank() }
+                            }
+                        }
+                    }
+
                     node.optJSONObject("musicResponsiveListItemRenderer")?.let { item ->
                         parseResponsiveItem(
                             item = item,
@@ -694,9 +891,18 @@ class InnerTubeClient(
                         parseCardShelfRenderer(
                             card = card,
                             moodFilter = moodFilter,
-                            onTrack = { tracks.add(it) },
-                            onCollection = { collections.add(it) },
-                            onArtist = { artists.add(it) }
+                            onTrack = { t ->
+                                tracks.add(t)
+                                if (topResult == null) topResult = SearchTopResult.Track(t)
+                            },
+                            onCollection = { col ->
+                                collections.add(col)
+                                if (topResult == null) topResult = SearchTopResult.Collection(col)
+                            },
+                            onArtist = { art ->
+                                artists.add(art)
+                                if (topResult == null) topResult = SearchTopResult.Artist(art)
+                            }
                         )
                     }
 
@@ -719,10 +925,14 @@ class InnerTubeClient(
         }
 
         walk(root)
-        return Triple(
-            tracks.distinctBy { it.id },
-            collections.distinctBy { it.id },
-            artists.distinctBy { it.id }
+        return ExtractedBrowseResult(
+            tracks = tracks.distinctBy { it.id },
+            collections = collections.distinctBy { it.id },
+            artists = artists.distinctBy { it.id },
+            topResult = topResult,
+            continuationToken = continuationToken,
+            allSongsBrowseId = allSongsBrowseId,
+            allSongsParams = allSongsParams
         )
     }
 
@@ -777,7 +987,7 @@ class InnerTubeClient(
                     albums = emptyList()
                 )
             )
-        } else if ((browseId.startsWith("MPREb_") || browseId.startsWith("VL")) && title.isNotBlank()) {
+        } else if ((browseId.startsWith("MPREb_") || browseId.startsWith("VL") || browseId.startsWith("OLAK5uy_")) && title.isNotBlank()) {
             val isPlaylist = browseId.startsWith("VL")
             onCollection(
                 CollectionDetail(
@@ -1155,11 +1365,7 @@ class InnerTubeClient(
     }
 
     private fun upgradeArtworkResolution(url: String): String {
-        return if (url.contains("googleusercontent.com") && url.contains("=w")) {
-            url.replace(Regex("=w\\d+-h\\d+[^?]*"), "=w544-h544-l90-rj")
-        } else {
-            url
-        }
+        return ArtworkUrlHelper.normalizeArtworkUrl(url) ?: url
     }
 
     private fun interleaveDistinctById(
@@ -1203,6 +1409,7 @@ class InnerTubeClient(
     }
 
     companion object {
+        private const val CLIENT_COOLDOWN_MS = 2 * 60 * 1000L
         private const val YTM_VISITOR_ID_URL = "https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false"
         private const val YTM_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
         private const val YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"

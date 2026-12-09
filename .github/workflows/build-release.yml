@@ -53,13 +53,13 @@ jobs:
             echo "::error::Missing KEYSTORE_BASE64 secret. Follow GITHUB_RELEASE_SETUP.md to add your permanent keystore secrets."
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          echo "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > app/release.keystore
           ALIAS="${KEY_ALIAS:-upload}"
           if [ "$ALIAS" != "upload" ]; then
             echo "::warning::app/build.gradle.kts expects keyAlias 'upload', got '$ALIAS'. Ensuring keystore contains 'upload' or matching alias."
           fi
           echo "Release Keystore SHA Fingerprints:"
-          keytool -list -v -keystore app/release.keystore -alias "$ALIAS" -storepass "$KEYSTORE_PASSWORD" | grep -E 'Alias name:|SHA1:|SHA256:'
+          keytool -list -v -keystore app/release.keystore -alias "$ALIAS" -storepass "$KEYSTORE_PASSWORD" | grep -E 'Alias name:|SHA1:|SHA256:' || true
 
       - name: Compute strict ascending versionCode and versionName
         id: version

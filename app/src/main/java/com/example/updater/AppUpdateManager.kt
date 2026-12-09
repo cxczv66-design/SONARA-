@@ -1,16 +1,26 @@
 package com.example.updater
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import com.example.MainActivity
+import com.example.R
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -72,6 +82,7 @@ class AppUpdateManager(
     private var downloadJob: Job? = null
     private var pendingInstallAfterPermission = false
     private var hasPerformedStartupCheck = false
+    private var lastNotifiedVersionCode = -1
 
     fun checkOnStartupIfNeeded() {
         if (hasPerformedStartupCheck) return
@@ -99,21 +110,21 @@ class AppUpdateManager(
             return
         }
 
-        if (!hasInternetConnection()) {
-            if (manual) {
-                _uiState.update {
-                    it.copy(
-                        status = UpdateCheckStatus.ERROR,
-                        isManualCheck = true,
-                        errorMessage = "offline"
-                    )
-                }
-            }
-            return
-        }
-
         checkJob?.cancel()
         checkJob = scope.launch {
+            if (!hasInternetConnection()) {
+                if (manual) {
+                    _uiState.update {
+                        it.copy(
+                            status = UpdateCheckStatus.ERROR,
+                            isManualCheck = true,
+                            errorMessage = "offline"
+                        )
+                    }
+                }
+                return@launch
+            }
+
             _uiState.update {
                 it.copy(
                     status = UpdateCheckStatus.CHECKING,
@@ -139,6 +150,7 @@ class AppUpdateManager(
             }
 
             if (isUpdateNewer(remote, BuildConfig.VERSION_CODE)) {
+                postUpdateNotification(remote)
                 _uiState.update {
                     it.copy(
                         status = UpdateCheckStatus.AVAILABLE,
@@ -346,6 +358,66 @@ class AppUpdateManager(
         }
     }
 
+    fun openDialogFromNotification() {
+        val current = _uiState.value
+        if (current.updateInfo != null && isUpdateNewer(current.updateInfo, BuildConfig.VERSION_CODE)) {
+            _uiState.update { it.copy(showDialog = true) }
+        } else {
+            checkForUpdate(manual = true)
+        }
+    }
+
+    private fun createUpdatesNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val existing = nm.getNotificationChannel(UPDATES_CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    UPDATES_CHANNEL_ID,
+                    appContext.getString(R.string.notification_channel_updates),
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun postUpdateNotification(info: UpdateInfo) {
+        if (lastNotifiedVersionCode == info.versionCode) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            createUpdatesNotificationChannel()
+            val launchIntent = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_UPDATE_DIALOG, true)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                appContext,
+                UPDATE_NOTIFICATION_ID,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = NotificationCompat.Builder(appContext, UPDATES_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_sonara_notification)
+                .setContentTitle(appContext.getString(R.string.update_notification_title, info.versionName))
+                .setContentText(appContext.getString(R.string.update_notification_body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .build()
+            NotificationManagerCompat.from(appContext).notify(UPDATE_NOTIFICATION_ID, notification)
+            lastNotifiedVersionCode = info.versionCode
+        }
+    }
+
     private fun openInstallPermissionSettings(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val intent = Intent(
@@ -386,6 +458,9 @@ class AppUpdateManager(
     }
 
     companion object {
+        const val UPDATES_CHANNEL_ID = "sonara_updates"
+        const val EXTRA_OPEN_UPDATE_DIALOG = "com.example.sonara.OPEN_UPDATE_DIALOG"
+        private const val UPDATE_NOTIFICATION_ID = 2042
         private const val UPDATES_DIR_NAME = "updates"
         private const val UPDATE_APK_NAME = "sonara-update.apk"
         private const val UPDATE_APK_PART_NAME = "sonara-update.apk.part"

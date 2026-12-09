@@ -13,6 +13,8 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.example.data.SonaraCore
+import com.example.model.ArtworkUrlHelper
 import com.example.model.RepeatMode
 import com.example.model.TrackItem
 import com.google.common.util.concurrent.ListenableFuture
@@ -41,7 +43,52 @@ data class Media3PlaybackSnapshot(
     val playbackError: String? = null
 )
 
-class PlaybackClient(context: Context) {
+internal class PendingTransitionGuard(
+    private val scope: CoroutineScope,
+    private val timeoutMs: Long = 5000L,
+    private val onTimeoutExpired: () -> Unit = {}
+) {
+    var pendingMediaId: String? = null
+        private set
+    private var timeoutJob: Job? = null
+
+    fun begin(trackId: String) {
+        pendingMediaId = trackId
+        timeoutJob?.cancel()
+        timeoutJob = scope.launch {
+            delay(timeoutMs)
+            if (pendingMediaId == trackId) {
+                pendingMediaId = null
+                onTimeoutExpired()
+            }
+        }
+    }
+
+    fun onTransition(newMediaId: String?) {
+        val pending = pendingMediaId ?: return
+        if (newMediaId == pending) {
+            clear()
+        }
+    }
+
+    fun clear() {
+        pendingMediaId = null
+        timeoutJob?.cancel()
+        timeoutJob = null
+    }
+
+    fun shouldSuppressStaleSync(controllerMediaId: String?): Boolean {
+        val pending = pendingMediaId ?: return false
+        return controllerMediaId != pending
+    }
+}
+
+class PlaybackClient(
+    context: Context,
+    private val artworkBytesProvider: (String) -> ByteArray? = { id ->
+        SonaraCore.getInstance(context).musicRepository.getCachedArtworkBytes(id)
+    }
+) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -50,6 +97,11 @@ class PlaybackClient(context: Context) {
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
     private var pendingServiceRecoveryMediaId: String? = null
+    private val pendingTransitionGuard = PendingTransitionGuard(
+        scope = scope,
+        timeoutMs = 5000L,
+        onTimeoutExpired = { syncFromController() }
+    )
 
     private val _snapshot = MutableStateFlow(Media3PlaybackSnapshot())
     val snapshot: StateFlow<Media3PlaybackSnapshot> = _snapshot.asStateFlow()
@@ -71,6 +123,7 @@ class PlaybackClient(context: Context) {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             pendingServiceRecoveryMediaId = null
+            pendingTransitionGuard.onTransition(mediaItem?.mediaId)
             syncFromController()
         }
 
@@ -87,6 +140,8 @@ class PlaybackClient(context: Context) {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // Never allow UI to stay locked on a stale pending ID if an error occurs
+            pendingTransitionGuard.clear()
             val currentId = controller?.currentMediaItem?.mediaId
             val isRecoverableHttp =
                 error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
@@ -133,6 +188,21 @@ class PlaybackClient(context: Context) {
         )
     }
 
+    fun beginOptimisticTrackTransition(trackId: String) {
+        pendingServiceRecoveryMediaId = null
+        pendingTransitionGuard.begin(trackId)
+        _snapshot.update {
+            it.copy(
+                currentMediaId = trackId,
+                positionMs = 0L,
+                durationMs = 0L,
+                isBuffering = true,
+                isPlaying = true,
+                playbackError = null
+            )
+        }
+    }
+
     fun playTracks(
         tracksWithUris: List<Pair<TrackItem, String>>,
         startIndex: Int = 0,
@@ -145,15 +215,16 @@ class PlaybackClient(context: Context) {
         if (tracksWithUris.isEmpty()) return
 
         pendingServiceRecoveryMediaId = null
+        val safeStart = startIndex.coerceIn(0, tracksWithUris.lastIndex)
+        val targetId = tracksWithUris[safeStart].first.id
+        beginOptimisticTrackTransition(targetId)
         val mediaItems = tracksWithUris.map { (track, uri) -> track.toMediaItem(uri) }
-        val safeStart = startIndex.coerceIn(0, mediaItems.lastIndex)
         mc.setMediaItems(mediaItems, safeStart, 0L)
         if (shuffle != null) {
             mc.shuffleModeEnabled = shuffle
         }
         mc.prepare()
         mc.play()
-        _snapshot.update { it.copy(playbackError = null) }
         syncFromController()
     }
 
@@ -187,9 +258,14 @@ class PlaybackClient(context: Context) {
     fun skipNext() {
         val mc = controller ?: return
         if (mc.hasNextMediaItem()) {
+            val nextIdx = mc.nextMediaItemIndex
+            if (nextIdx != androidx.media3.common.C.INDEX_UNSET && nextIdx in 0 until mc.mediaItemCount) {
+                beginOptimisticTrackTransition(mc.getMediaItemAt(nextIdx).mediaId)
+            }
             mc.seekToNextMediaItem()
             if (!mc.isPlaying) mc.play()
         } else if (mc.mediaItemCount > 0) {
+            beginOptimisticTrackTransition(mc.getMediaItemAt(0).mediaId)
             mc.seekTo(0, 0L)
         }
         syncFromController()
@@ -200,6 +276,10 @@ class PlaybackClient(context: Context) {
         if (mc.currentPosition > 4000L) {
             mc.seekTo(0L)
         } else if (mc.hasPreviousMediaItem()) {
+            val prevIdx = mc.previousMediaItemIndex
+            if (prevIdx != androidx.media3.common.C.INDEX_UNSET && prevIdx in 0 until mc.mediaItemCount) {
+                beginOptimisticTrackTransition(mc.getMediaItemAt(prevIdx).mediaId)
+            }
             mc.seekToPreviousMediaItem()
             if (!mc.isPlaying) mc.play()
         } else {
@@ -263,6 +343,7 @@ class PlaybackClient(context: Context) {
     }
 
     fun clearError() {
+        pendingTransitionGuard.clear()
         _snapshot.update { it.copy(playbackError = null) }
     }
 
@@ -281,6 +362,8 @@ class PlaybackClient(context: Context) {
 
     private fun syncFromController() {
         val mc = controller ?: return
+        val controllerId = mc.currentMediaItem?.mediaId
+        val suppressStale = pendingTransitionGuard.shouldSuppressStaleSync(controllerId)
         val ids = (0 until mc.mediaItemCount).map { idx -> mc.getMediaItemAt(idx).mediaId }
         val repeat = when (mc.repeatMode) {
             Player.REPEAT_MODE_ALL -> RepeatMode.ALL
@@ -288,33 +371,46 @@ class PlaybackClient(context: Context) {
             else -> RepeatMode.OFF
         }
         val duration = mc.duration.takeIf { it > 0L } ?: 0L
-        _snapshot.update {
-            it.copy(
-                isConnected = true,
-                isPlaying = mc.isPlaying,
-                isBuffering = mc.playbackState == Player.STATE_BUFFERING,
-                currentMediaId = mc.currentMediaItem?.mediaId,
-                positionMs = mc.currentPosition.coerceAtLeast(0L),
-                durationMs = duration,
-                shuffleEnabled = mc.shuffleModeEnabled,
-                repeatMode = repeat,
-                queueMediaIds = ids
-            )
+        _snapshot.update { prev ->
+            if (suppressStale) {
+                prev.copy(
+                    isConnected = true,
+                    shuffleEnabled = mc.shuffleModeEnabled,
+                    repeatMode = repeat,
+                    queueMediaIds = if (ids.isNotEmpty()) ids else prev.queueMediaIds
+                )
+            } else {
+                prev.copy(
+                    isConnected = true,
+                    isPlaying = mc.isPlaying,
+                    isBuffering = mc.playbackState == Player.STATE_BUFFERING,
+                    currentMediaId = controllerId,
+                    positionMs = mc.currentPosition.coerceAtLeast(0L),
+                    durationMs = duration,
+                    shuffleEnabled = mc.shuffleModeEnabled,
+                    repeatMode = repeat,
+                    queueMediaIds = ids
+                )
+            }
         }
     }
 
     private fun TrackItem.toMediaItem(uri: String): MediaItem {
-        val artUri = if (!artworkUrl.isNullOrBlank()) {
-            Uri.parse(artworkUrl)
+        val normalizedArt = ArtworkUrlHelper.normalizeArtworkUrl(artworkUrl)
+        val artUri = if (!normalizedArt.isNullOrBlank()) {
+            Uri.parse(normalizedArt)
         } else {
             Uri.parse("android.resource://${appContext.packageName}/$artworkRes")
         }
-        val metadata = MediaMetadata.Builder()
+        val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(albumTitle)
             .setArtworkUri(artUri)
-            .build()
+        val cachedArtBytes = artworkBytesProvider(id)
+        if (cachedArtBytes != null && cachedArtBytes.isNotEmpty()) {
+            metadataBuilder.setArtworkData(cachedArtBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
 
         // Use sonara:// URI for remote streams so SonaraPlaybackService's ResolvingDataSource
         // always resolves & refreshes URLs directly—even on lock-screen skips in background.
@@ -327,11 +423,12 @@ class PlaybackClient(context: Context) {
         return MediaItem.Builder()
             .setMediaId(id)
             .setUri(effectiveUri)
-            .setMediaMetadata(metadata)
+            .setMediaMetadata(metadataBuilder.build())
             .build()
     }
 
     fun release() {
+        pendingTransitionGuard.clear()
         positionTickerJob?.cancel()
         controller?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }

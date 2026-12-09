@@ -118,6 +118,7 @@ object SonaraRoutes {
 @Composable
 fun SonaraApp(
     openNowPlayingTrigger: Int = 0,
+    openUpdateDialogTrigger: Int = 0,
     viewModel: SonaraViewModel = viewModel()
 ) {
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
@@ -129,6 +130,7 @@ fun SonaraApp(
     val downloadsState by viewModel.downloadsState.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val artists by viewModel.artists.collectAsStateWithLifecycle()
+    val artistAllSongsState by viewModel.artistAllSongsState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val baseContext = LocalContext.current
@@ -136,14 +138,30 @@ fun SonaraApp(
         viewModel.onAppResumedForUpdate(baseContext)
     }
     val baseConfig = LocalConfiguration.current
-    val localizedContext = remember(baseContext, prefs.isArabic) {
-        baseContext.withLocale(if (prefs.isArabic) "ar" else "en")
+    val baseIsArabic = remember(baseConfig) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            baseConfig.locales[0]?.language == "ar"
+        } else {
+            @Suppress("DEPRECATION")
+            baseConfig.locale?.language == "ar"
+        }
     }
-    val localizedConfig = remember(baseConfig, prefs.isArabic) {
-        Configuration(baseConfig).apply {
-            val locale = Locale.forLanguageTag(if (prefs.isArabic) "ar" else "en")
-            setLocale(locale)
-            setLayoutDirection(locale)
+    val localizedContext = remember(baseContext, prefs.isArabic, baseIsArabic) {
+        if (prefs.isArabic == baseIsArabic) {
+            baseContext
+        } else {
+            baseContext.withLocale(if (prefs.isArabic) "ar" else "en")
+        }
+    }
+    val localizedConfig = remember(baseConfig, prefs.isArabic, baseIsArabic) {
+        if (prefs.isArabic == baseIsArabic) {
+            baseConfig
+        } else {
+            Configuration(baseConfig).apply {
+                val locale = Locale.forLanguageTag(if (prefs.isArabic) "ar" else "en")
+                setLocale(locale)
+                setLayoutDirection(locale)
+            }
         }
     }
 
@@ -189,6 +207,13 @@ fun SonaraApp(
                     navController.navigate(SonaraRoutes.NOW_PLAYING) {
                         launchSingleTop = true
                     }
+                }
+            }
+
+            // Handle update notification tap opening SonaraUpdateDialog
+            LaunchedEffect(openUpdateDialogTrigger) {
+                if (openUpdateDialogTrigger > 0) {
+                    viewModel.openUpdateDialogFromNotification()
                 }
             }
 
@@ -341,9 +366,17 @@ fun SonaraApp(
                             onSearchSubmit = viewModel::addSearchHistoryTerm,
                             onSelectRecent = viewModel::applyRecentSearch,
                             onSelectCategory = viewModel::selectCategory,
+                            onSelectFilterPill = viewModel::selectSearchFilterPill,
+                            onLoadMoreSongs = viewModel::loadMoreSearchSongs,
                             onPlayTrack = { track ->
                                 viewModel.playTrack(track, track.albumTitle)
                                 viewModel.setMiniPlayerMode(MiniPlayerMode.ACTIVE_EXPANDED)
+                            },
+                            onOpenArtist = { artistId ->
+                                navController.navigate(SonaraRoutes.artist(artistId))
+                            },
+                            onOpenCollection = { colId ->
+                                navController.navigate(SonaraRoutes.collection(colId))
                             },
                             onVoiceSearchClick = { showVoiceSheet = true },
                             onOpenSettings = { navController.navigate(SonaraRoutes.SETTINGS) },
@@ -435,6 +468,7 @@ fun SonaraApp(
                             ?: viewModel.getArtistById(artistId)
                         ArtistScreen(
                             artist = artist,
+                            allSongsState = artistAllSongsState,
                             currentPlayingTrackId = playbackState.currentTrack.id,
                             isPlaying = playbackState.isPlaying,
                             isArabic = prefs.isArabic,
@@ -445,6 +479,8 @@ fun SonaraApp(
                             onOpenCollection = { colId ->
                                 navController.navigate(SonaraRoutes.collection(colId))
                             },
+                            onOpenAllSongs = { viewModel.loadArtistAllSongs(artist) },
+                            onLoadMoreSongs = { viewModel.loadMoreArtistSongs(artist) },
                             bottomContentPadding = bottomContentPadding
                         )
                     }

@@ -32,8 +32,16 @@
     <string name="search_hint">ابحث عن أغاني، فنانين، ألبومات…</string>
     <string name="search_recent_searches">عمليات البحث الأخيرة</string>
     <string name="search_browse_categories">تصفح الفئات</string>
-    <string name="search_no_results">لم يتم العثور على مقطوعات مطابقة.</string>
+    <string name="search_no_results">لم يتم العثور على نتائج مطابقة.</string>
     <string name="voice_search_prompt">اختر عبارة للبحث الصوتي</string>
+    <string name="search_top_result">أبرز نتيجة</string>
+    <string name="search_songs">الأغاني</string>
+    <string name="search_artists">الفنانون</string>
+    <string name="search_albums">الألبومات</string>
+    <string name="search_artist_badge">فنان</string>
+    <string name="search_album_badge">ألبوم</string>
+    <string name="search_playlist_badge">قائمة تشغيل</string>
+    <string name="action_load_more">تحميل المزيد</string>
 
     <!-- Library -->
     <string name="library_title">المكتبة</string>
@@ -65,6 +73,9 @@
     <string name="artist_following">تتابعه</string>
     <string name="artist_popular">الأكثر شهرة</string>
     <string name="artist_albums">الألبومات</string>
+    <string name="artist_singles_eps">أغاني منفردة و EPs</string>
+    <string name="artist_see_all_songs">عرض جميع الأغاني</string>
+    <string name="artist_all_songs_title">جميع الأغاني</string>
     <string name="artist_album_meta">%1$d • %2$d أغنية</string>
 
     <!-- Queue -->
@@ -163,4 +174,7 @@
     <string name="update_up_to_date">أنت تستخدم أحدث إصدار من SONARA.</string>
     <string name="update_check_failed">تعذّر التحقق من التحديثات حالياً.</string>
     <string name="update_download_failed">فشل تنزيل التحديث. يرجى التحقق من الاتصال وإعادة المحاولة.</string>
+    <string name="notification_channel_updates">تحديثات التطبيق</string>
+    <string name="update_notification_title">يتوفر إصدار SONARA v%1$s</string>
+    <string name="update_notification_body">اضغط لتنزيل وتثبيت التحديث الأخير.</string>
 </resources>

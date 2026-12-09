@@ -62,22 +62,28 @@ interface AudiusApiService {
     ): AudiusPlaylistListResponse
 }
 
-class AudiusHostManager {
+class AudiusHostManager(
+    private val baseOkHttpClient: OkHttpClient? = null
+) {
 
-    private val moshi: Moshi = Moshi.Builder()
-        .addLast(KotlinJsonAdapterFactory())
-        .build()
+    private val moshi: Moshi by lazy {
+        Moshi.Builder()
+            .addLast(KotlinJsonAdapterFactory())
+            .build()
+    }
 
-    val okHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .addInterceptor(
-            HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BASIC
-            }
-        )
-        .build()
+    val okHttpClient: OkHttpClient by lazy {
+        (baseOkHttpClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .addInterceptor(
+                HttpLoggingInterceptor().apply {
+                    level = HttpLoggingInterceptor.Level.BASIC
+                }
+            )
+            .build()
+    }
 
     private val hostMutex = Mutex()
     private var discoveredHosts: List<String> = emptyList()

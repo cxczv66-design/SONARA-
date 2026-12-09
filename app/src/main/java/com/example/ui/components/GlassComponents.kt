@@ -51,6 +51,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,7 +79,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
+import com.example.model.ArtworkUrlHelper
 import com.example.model.MiniPlayerMode
 import com.example.model.TrackItem
 import com.example.ui.theme.SonaraCrimson
@@ -101,19 +106,29 @@ fun SonaraArtworkImage(
     @DrawableRes fallbackRes: Int,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    maxSizePx: Int = 544
 ) {
-    if (!artworkUrl.isNullOrBlank()) {
+    val candidates = remember(artworkUrl) { ArtworkUrlHelper.candidateUrls(artworkUrl) }
+    var candidateIndex by remember(artworkUrl) { mutableIntStateOf(0) }
+
+    if (candidates.isNotEmpty() && candidateIndex < candidates.size) {
         val context = LocalContext.current
+        val activeUrl = candidates[candidateIndex]
         AsyncImage(
             model = ImageRequest.Builder(context)
-                .data(artworkUrl)
-                .crossfade(true)
+                .data(activeUrl)
+                .size(maxSizePx)
+                .precision(Precision.INEXACT)
+                .crossfade(160)
                 .placeholder(fallbackRes)
                 .error(fallbackRes)
                 .build(),
             contentDescription = contentDescription,
             contentScale = contentScale,
+            onError = {
+                candidateIndex += 1
+            },
             modifier = modifier
         )
     } else {
