@@ -77,11 +77,10 @@ enum class CategoryWaveStyle {
 
 @Immutable
 data class UserProfile(
-    val displayName: String = "Alex Mercer",
-    val email: String = "alex@sonara.audio",
+    val displayName: String = "SONARA Listener",
+    val email: String = "local@sonara.audio",
     val avatarUrl: String? = null,
-    val isGuest: Boolean = true,
-    val isSignedInWithGoogle: Boolean = false
+    val isGuest: Boolean = false
 )
 
 @Immutable

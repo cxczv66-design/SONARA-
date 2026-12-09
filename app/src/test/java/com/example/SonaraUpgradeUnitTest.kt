@@ -1,7 +1,10 @@
 package com.example
 
+import com.example.data.remote.isHlsStream
+import com.example.data.remote.normalizeHttpsStreamUrl
 import com.example.data.remote.raceFirstNonNull
 import com.example.model.ArtworkUrlHelper
+import com.example.model.UserProfile
 import com.example.player.PendingTransitionGuard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -56,6 +59,32 @@ class SonaraUpgradeUnitTest {
             ),
             ytCandidates
         )
+    }
+
+    @Test
+    fun streamUrlNormalization_enforcesHttpsAndDetectsHls() {
+        assertEquals(
+            "https://rr1---sn.googlevideo.com/videoplayback?mime=audio/mp4",
+            normalizeHttpsStreamUrl("http://rr1---sn.googlevideo.com/videoplayback?mime=audio/mp4")
+        )
+        assertEquals(
+            "https://discoveryprovider.audius.co/v1/tracks/123/stream",
+            normalizeHttpsStreamUrl("//discoveryprovider.audius.co/v1/tracks/123/stream")
+        )
+
+        assertTrue(isHlsStream("https://manifest.googlevideo.com/api/manifest/hls_playlist/foo.m3u8?s=1", null))
+        assertTrue(isHlsStream("https://cdn.example.com/stream", "application/x-mpegURL"))
+        assertTrue(isHlsStream("https://cdn.example.com/stream", "application/vnd.apple.mpegurl"))
+        assertFalse(isHlsStream("https://rr2.googlevideo.com/videoplayback?itag=140", "audio/mp4"))
+        assertFalse(isHlsStream("https://rr2.googlevideo.com/videoplayback?itag=251", "audio/webm"))
+    }
+
+    @Test
+    fun localUserProfile_defaultsToInstantLocalAccount() {
+        val profile = UserProfile()
+        assertEquals("SONARA Listener", profile.displayName)
+        assertEquals("local@sonara.audio", profile.email)
+        assertFalse(profile.isGuest)
     }
 
     @Test

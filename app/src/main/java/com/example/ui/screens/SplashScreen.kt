@@ -26,7 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -53,9 +56,13 @@ import kotlinx.coroutines.delay
 fun SplashScreen(
     onFinished: () -> Unit
 ) {
+    val latestOnFinished by rememberUpdatedState(onFinished)
+    var isAnimatingDots by remember { mutableStateOf(true) }
+
     LaunchedEffect(Unit) {
-        delay(1850L)
-        onFinished()
+        delay(1500L)
+        isAnimatingDots = false
+        latestOnFinished()
     }
 
     val context = LocalContext.current
@@ -64,25 +71,29 @@ fun SplashScreen(
             .data(R.drawable.art_splash_listener)
             .size(560, 660)
             .precision(Precision.INEXACT)
-            .crossfade(160)
+            .crossfade(140)
             .build()
     }
 
-    val transition = rememberInfiniteTransition(label = "splash_dots")
-    val dotOffsets = List(4) { idx ->
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = -14f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = 520,
-                    delayMillis = idx * 120,
-                    easing = FastOutSlowInEasing
+    val dotOffsets = if (isAnimatingDots) {
+        val transition = rememberInfiniteTransition(label = "splash_dots")
+        List(4) { idx ->
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = -14f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = 520,
+                        delayMillis = idx * 120,
+                        easing = FastOutSlowInEasing
+                    ),
+                    repeatMode = RepeatMode.Reverse
                 ),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "dot_$idx"
-        )
+                label = "dot_$idx"
+            ).value
+        }
+    } else {
+        List(4) { 0f }
     }
 
     val dotCoreBrush = remember {
@@ -146,10 +157,10 @@ fun SplashScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 40.dp)
             ) {
-                dotOffsets.forEach { offsetState ->
+                dotOffsets.forEach { offsetY ->
                     Box(
                         modifier = Modifier
-                            .offset(y = offsetState.value.dp)
+                            .offset(y = offsetY.dp)
                             .size(24.dp)
                             .background(dotHaloBrush, CircleShape),
                         contentAlignment = Alignment.Center

@@ -29,6 +29,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -88,6 +90,7 @@ fun SettingsScreen(
     onToggleLanguage: () -> Unit,
     onOpenDownloads: () -> Unit,
     onCheckForUpdates: () -> Unit = {},
+    onUpdateDisplayName: (String) -> Unit = {},
     onSetNotifications: (Boolean) -> Unit,
     onLogOut: () -> Unit
 ) {
@@ -95,6 +98,8 @@ fun SettingsScreen(
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var editedName by remember(prefs.userProfile.displayName) { mutableStateOf(prefs.userProfile.displayName) }
 
     LaunchedEffect(updateState.showDialog) {
         if (updateState.showDialog) {
@@ -119,11 +124,15 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Profile Card with glowing electric-blue outline
+            // Profile Card with glowing electric-blue outline (tap to customize local display name)
             item {
                 SonaraGlassCard(
                     cornerRadius = 20.dp,
                     isHighlighted = true,
+                    onClick = {
+                        editedName = prefs.userProfile.displayName
+                        showEditNameDialog = true
+                    },
                     contentPadding = PaddingValues(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -156,7 +165,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = prefs.userProfile.email,
+                                text = stringResource(R.string.settings_tap_to_edit_name),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = SonaraTextSecondary
                             )
@@ -548,6 +557,51 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = SonaraTextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showEditNameDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditNameDialog = false },
+            containerColor = SonaraObsidianDeep,
+            titleContentColor = SonaraTextPrimary,
+            textContentColor = SonaraTextSecondary,
+            title = { Text(stringResource(R.string.settings_edit_profile_title)) },
+            text = {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.settings_display_name_label)) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = SonaraTextPrimary,
+                        unfocusedTextColor = SonaraTextPrimary,
+                        focusedBorderColor = SonaraCyanGlow,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.28f),
+                        focusedLabelColor = SonaraCyanGlow,
+                        unfocusedLabelColor = SonaraTextSecondary,
+                        cursorColor = SonaraCyanGlow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_edit_name_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateDisplayName(editedName)
+                        showEditNameDialog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_save), color = SonaraCyanGlow)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditNameDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = SonaraTextSecondary)
                 }
             }

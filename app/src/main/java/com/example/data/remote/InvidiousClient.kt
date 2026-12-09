@@ -54,6 +54,13 @@ class InvidiousClient(
         if (idx >= 0) activeIndex = idx
     }
 
+    fun reportInstanceFailure(sourceTag: String?) {
+        val raw = sourceTag?.removePrefix("invidious:")?.trimEnd('/') ?: return
+        if (raw.isNotBlank()) {
+            failedUntilMs[raw] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+        }
+    }
+
     suspend fun resolveAudioStream(
         videoId: String,
         quality: AudioQualityOption
@@ -166,7 +173,7 @@ class InvidiousClient(
                         val fmt = adaptive.optJSONObject(i) ?: continue
                         val type = fmt.optString("type")
                         val rawUrl = fmt.optString("url")
-                        if (type.startsWith("audio/", ignoreCase = true) && rawUrl.isNotBlank()) {
+                        if (type.startsWith("audio/", ignoreCase = true) && rawUrl.isNotBlank() && !isHlsStream(rawUrl, type)) {
                             val resolvedUrl = normalizeUrl(baseUrl, rawUrl)
                             val bitrate = fmt.optString("bitrate").toIntOrNull()
                                 ?: fmt.optInt("bitrate", 128_000)
@@ -188,8 +195,8 @@ class InvidiousClient(
                         for (i in 0 until formatStreams.length()) {
                             val fmt = formatStreams.optJSONObject(i) ?: continue
                             val rawUrl = fmt.optString("url")
-                            if (rawUrl.isNotBlank()) {
-                                val type = fmt.optString("type").ifBlank { "video/mp4" }
+                            val type = fmt.optString("type").ifBlank { "video/mp4" }
+                            if (rawUrl.isNotBlank() && !isHlsStream(rawUrl, type)) {
                                 audioCandidates.add(
                                     StreamCandidate(
                                         url = normalizeUrl(baseUrl, rawUrl),
@@ -202,13 +209,29 @@ class InvidiousClient(
                     }
                 }
 
-                val selected = pickByQuality(audioCandidates, quality) ?: return@use null
-                ResolvedAudioStream(
-                    url = selected.url,
-                    mimeType = selected.mimeType,
-                    bitrateBps = selected.bitrateBps,
-                    userAgent = INVIDIOUS_UA
-                )
+                val selected = pickByQuality(audioCandidates, quality)
+                if (selected != null) {
+                    ResolvedAudioStream(
+                        url = normalizeHttpsStreamUrl(selected.url),
+                        mimeType = selected.mimeType,
+                        bitrateBps = selected.bitrateBps,
+                        userAgent = INVIDIOUS_UA,
+                        sourceTag = "invidious:$baseUrl"
+                    )
+                } else {
+                    val hlsRaw = root.optString("hlsUrl")
+                    if (hlsRaw.isNotBlank()) {
+                        ResolvedAudioStream(
+                            url = normalizeUrl(baseUrl, hlsRaw),
+                            mimeType = "application/x-mpegURL",
+                            bitrateBps = 128_000,
+                            userAgent = INVIDIOUS_UA,
+                            sourceTag = "invidious:$baseUrl"
+                        )
+                    } else {
+                        null
+                    }
+                }
             }
         }.onFailure {
             Log.d("InvidiousClient", "$baseUrl failed for $videoId: ${it.message}")
@@ -254,12 +277,14 @@ class InvidiousClient(
     }
 
     private fun normalizeUrl(baseUrl: String, rawUrl: String): String {
-        return when {
+        val safeBase = normalizeHttpsStreamUrl(baseUrl).trimEnd('/')
+        val combined = when {
             rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
             rawUrl.startsWith("//") -> "https:$rawUrl"
-            rawUrl.startsWith("/") -> "${baseUrl.trimEnd('/')}$rawUrl"
-            else -> "${baseUrl.trimEnd('/')}/$rawUrl"
+            rawUrl.startsWith("/") -> "$safeBase$rawUrl"
+            else -> "$safeBase/$rawUrl"
         }
+        return normalizeHttpsStreamUrl(combined)
     }
 
     private fun extractBestInvidiousThumb(arr: JSONArray?): String? {

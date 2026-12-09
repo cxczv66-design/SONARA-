@@ -9,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,7 +70,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,34 +109,33 @@ fun SonaraArtworkImage(
 ) {
     val candidates = remember(artworkUrl) { ArtworkUrlHelper.candidateUrls(artworkUrl) }
     var candidateIndex by remember(artworkUrl) { mutableIntStateOf(0) }
-
-    if (candidates.isNotEmpty() && candidateIndex < candidates.size) {
-        val context = LocalContext.current
-        val activeUrl = candidates[candidateIndex]
-        AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(activeUrl)
-                .size(maxSizePx)
-                .precision(Precision.INEXACT)
-                .crossfade(160)
-                .placeholder(fallbackRes)
-                .error(fallbackRes)
-                .build(),
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            onError = {
-                candidateIndex += 1
-            },
-            modifier = modifier
-        )
+    val context = LocalContext.current
+    val activeModel: Any = if (candidates.isNotEmpty() && candidateIndex < candidates.size) {
+        candidates[candidateIndex]
     } else {
-        Image(
-            painter = painterResource(id = fallbackRes),
-            contentDescription = contentDescription,
-            contentScale = contentScale,
-            modifier = modifier
-        )
+        fallbackRes
     }
+    val imageRequest = remember(context, activeModel, maxSizePx) {
+        ImageRequest.Builder(context)
+            .data(activeModel)
+            .size(maxSizePx)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(120)
+            .build()
+    }
+
+    AsyncImage(
+        model = imageRequest,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onError = {
+            if (candidateIndex < candidates.size) {
+                candidateIndex += 1
+            }
+        },
+        modifier = modifier.background(SonaraGlassFillDark)
+    )
 }
 
 @Composable
@@ -301,7 +298,7 @@ fun SonaraGlassCard(
 
     val glowModifier = if (isHighlighted) {
         Modifier.shadow(
-            elevation = 14.dp,
+            elevation = 8.dp,
             shape = shape,
             ambientColor = SonaraElectricBlue,
             spotColor = SonaraElectricBlue
@@ -437,7 +434,7 @@ fun SonaraFilterChip(
             .then(
                 if (selected) {
                     Modifier.shadow(
-                        elevation = 10.dp,
+                        elevation = 6.dp,
                         shape = shape,
                         ambientColor = SonaraElectricBlue,
                         spotColor = SonaraElectricBlue
@@ -477,7 +474,7 @@ fun SonaraPlayFab(
         modifier = modifier
             .size(size)
             .shadow(
-                elevation = 16.dp,
+                elevation = 10.dp,
                 shape = CircleShape,
                 ambientColor = SonaraElectricBlue,
                 spotColor = SonaraElectricBlue
@@ -503,45 +500,48 @@ fun SonaraEqualizerBars(
     modifier: Modifier = Modifier,
     barColor: Color = SonaraCyanGlow
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(420, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq1"
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(360, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq2"
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(510, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq3"
-    )
-    val bar4 by transition.animateFloat(
-        initialValue = 0.75f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(450, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "eq4"
-    )
-
-    val levels = if (isPlaying) listOf(bar1, bar2, bar3, bar4) else listOf(0.45f, 0.75f, 0.55f, 0.35f)
+    val levels = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(420, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq1"
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 0.28f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(360, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq2"
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(510, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq3"
+        )
+        val bar4 by transition.animateFloat(
+            initialValue = 0.75f,
+            targetValue = 0.3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(450, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "eq4"
+        )
+        listOf(bar1, bar2, bar3, bar4)
+    } else {
+        listOf(0.45f, 0.75f, 0.55f, 0.35f)
+    }
     Row(
         modifier = modifier.height(16.dp),
         horizontalArrangement = Arrangement.spacedBy(2.5.dp),

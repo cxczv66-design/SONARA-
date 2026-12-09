@@ -89,7 +89,7 @@ fun SonaraUpdateDialog(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
                 .shadow(
-                    elevation = 24.dp,
+                    elevation = 12.dp,
                     shape = RoundedCornerShape(28.dp),
                     ambientColor = SonaraElectricBlue,
                     spotColor = SonaraElectricBlue

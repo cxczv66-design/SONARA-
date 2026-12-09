@@ -10,12 +10,16 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -26,6 +30,9 @@ import androidx.media3.session.SessionResult
 import com.example.MainActivity
 import com.example.R
 import com.example.data.SonaraCore
+import com.example.data.remote.ResolvedAudioStream
+import com.example.data.remote.isHlsStream
+import com.example.data.remote.normalizeHttpsStreamUrl
 import com.example.data.repository.MusicRepository
 import com.example.model.ArtworkUrlHelper
 import com.example.model.AudioQualityOption
@@ -37,8 +44,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(UnstableApi::class)
@@ -48,7 +55,11 @@ class SonaraPlaybackService : MediaSessionService() {
         const val EXTRA_OPEN_NOW_PLAYING = "com.example.sonara.OPEN_NOW_PLAYING"
         const val CMD_SET_GAPLESS = "SONARA_SET_GAPLESS"
         const val ARG_GAPLESS_ENABLED = "gapless_enabled"
+        const val CMD_RECOVERY_FAILED = "SONARA_RECOVERY_FAILED"
+        const val ARG_ERROR_MESSAGE = "error_message"
         const val SONARA_SCHEME = "sonara"
+        const val DEFAULT_USER_AGENT = "SONARA/1.0 Android"
+        private const val MAX_RECOVERY_ATTEMPTS_PER_TRACK = 2
 
         fun buildServiceTrackUri(trackId: String): Uri =
             Uri.Builder()
@@ -63,8 +74,12 @@ class SonaraPlaybackService : MediaSessionService() {
     private lateinit var musicRepo: MusicRepository
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val forceRefreshNextIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-    private val serviceRecoveredIds = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val lastResolvedByTrackId = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val urlToUserAgentMap = ConcurrentHashMap<String, String>()
+    private val recoveryAttemptCount = ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var activeMediaIdForHeaders: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -72,13 +87,17 @@ class SonaraPlaybackService : MediaSessionService() {
         val core = SonaraCore.getInstance(this)
         musicRepo = core.musicRepository
 
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
-            .setUserAgent("SONARA/1.0 Android")
+        val dynamicHttpFactory = DynamicUserAgentHttpDataSourceFactory(
+            urlToUserAgentLookup = { url -> urlToUserAgentMap[url] },
+            activeTrackUaLookup = {
+                activeMediaIdForHeaders?.let { id ->
+                    lastResolvedByTrackId[id]?.userAgent
+                        ?: musicRepo.getCachedResolvedStream(id)?.userAgent
+                }
+            }
+        )
 
-        val baseDataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        val baseDataSourceFactory = DefaultDataSource.Factory(this, dynamicHttpFactory)
 
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(
             baseDataSourceFactory
@@ -88,21 +107,50 @@ class SonaraPlaybackService : MediaSessionService() {
                 val trackId = uri.getQueryParameter("id")
                     ?: uri.lastPathSegment
                     ?: throw IOException("Missing track id in SONARA URI: $uri")
-                val forceRefresh = forceRefreshNextIds.remove(trackId)
                 val resolved = runBlocking(Dispatchers.IO) {
                     musicRepo.resolvePlayableAudioForService(
                         trackId = trackId,
-                        forceRefresh = forceRefresh
+                        forceRefresh = false
                     )
                 } ?: throw IOException("No playable audio stream available for $trackId")
 
+                val safeUrl = if (resolved.url.startsWith("http", ignoreCase = true)) {
+                    normalizeHttpsStreamUrl(resolved.url)
+                } else {
+                    resolved.url
+                }
+                val ua = resolved.userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT
+                val recorded = resolved.copy(url = safeUrl)
+                lastResolvedByTrackId[trackId] = recorded
+                if (safeUrl.startsWith("https://")) {
+                    trimUrlMapIfNeeded()
+                    urlToUserAgentMap[safeUrl] = ua
+                }
+
                 val headers = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders).apply {
-                    if (!resolved.userAgent.isNullOrBlank() && resolved.url.startsWith("http")) {
-                        put("User-Agent", resolved.userAgent)
+                    if (safeUrl.startsWith("https://")) {
+                        put("User-Agent", ua)
                     }
                 }
                 dataSpec.buildUpon()
-                    .setUri(Uri.parse(resolved.url))
+                    .setUri(Uri.parse(safeUrl))
+                    .setHttpRequestHeaders(headers)
+                    .build()
+            } else if (uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)) {
+                val safeUrl = normalizeHttpsStreamUrl(uri.toString())
+                val resolvedUa = dataSpec.httpRequestHeaders["User-Agent"]?.takeIf { it.isNotBlank() }
+                    ?: urlToUserAgentMap[safeUrl]
+                    ?: urlToUserAgentMap[uri.toString()]
+                    ?: activeMediaIdForHeaders?.let { id ->
+                        lastResolvedByTrackId[id]?.userAgent
+                            ?: musicRepo.getCachedResolvedStream(id)?.userAgent
+                    }
+                    ?: DEFAULT_USER_AGENT
+                val headers = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders).apply {
+                    put("User-Agent", resolvedUa)
+                }
+                dataSpec.buildUpon()
+                    .setUri(Uri.parse(safeUrl))
                     .setHttpRequestHeaders(headers)
                     .build()
             } else {
@@ -133,13 +181,14 @@ class SonaraPlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     player.currentMediaItem?.mediaId?.let { id ->
-                        serviceRecoveredIds.remove(id)
+                        recoveryAttemptCount.remove(id)
                     }
                 }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                mediaItem?.mediaId?.let { serviceRecoveredIds.remove(it) }
+                activeMediaIdForHeaders = mediaItem?.mediaId
+                mediaItem?.mediaId?.let { recoveryAttemptCount.remove(it) }
                 val idx = player.currentMediaItemIndex
                 if (idx == C.INDEX_UNSET) return
                 val upcomingTracks = (1..2).mapNotNull { offset ->
@@ -163,23 +212,99 @@ class SonaraPlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val mediaId = player.currentMediaItem?.mediaId ?: return
-                val isHttpOrNetworkError =
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                val currentItem = player.currentMediaItem ?: return
+                val mediaId = currentItem.mediaId
+                if (mediaId.isBlank()) return
+                activeMediaIdForHeaders = mediaId
 
-                if (isHttpOrNetworkError && serviceRecoveredIds.add(mediaId)) {
-                    Log.w("SonaraPlaybackService", "Recovering expired/failed stream for $mediaId (${error.errorCodeName})")
-                    musicRepo.invalidateStreamCache(mediaId)
-                    forceRefreshNextIds.add(mediaId)
-                    val idx = player.currentMediaItemIndex
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    if (idx != C.INDEX_UNSET) {
-                        player.seekTo(idx, pos)
-                    }
+                val recoverable = isRecoverableSourceError(error)
+                val failedIndex = player.currentMediaItemIndex
+                val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+                val lastResolved = lastResolvedByTrackId[mediaId]
+
+                // If a track resolved dynamically to an .m3u8 HLS manifest on a progressive MediaItem,
+                // immediately rebind the MediaItem with MimeTypes.APPLICATION_M3U8.
+                if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+                    lastResolved != null &&
+                    isHlsStream(lastResolved.url, lastResolved.mimeType) &&
+                    currentItem.localConfiguration?.mimeType != MimeTypes.APPLICATION_M3U8 &&
+                    failedIndex != C.INDEX_UNSET
+                ) {
+                    Log.w("SonaraPlaybackService", "Rebinding $mediaId as HLS APPLICATION_M3U8")
+                    val hlsItem = currentItem.buildUpon()
+                        .setUri(Uri.parse(lastResolved.url))
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    player.replaceMediaItem(failedIndex, hlsItem)
+                    player.seekTo(failedIndex, resumePositionMs)
                     player.prepare()
                     player.play()
+                    return
+                }
+
+                val nextAttempt = (recoveryAttemptCount[mediaId] ?: 0) + 1
+                if (!recoverable || nextAttempt > MAX_RECOVERY_ATTEMPTS_PER_TRACK || failedIndex == C.INDEX_UNSET) {
+                    broadcastRecoveryFailed(error.localizedMessage ?: error.errorCodeName)
+                    return
+                }
+                recoveryAttemptCount[mediaId] = nextAttempt
+
+                Log.w(
+                    "SonaraPlaybackService",
+                    "Source error (${error.errorCodeName}) for $mediaId (attempt $nextAttempt); resolving backup stream"
+                )
+
+                serviceScope.launch {
+                    val backup = musicRepo.resolveBackupAudioForSourceError(
+                        trackId = mediaId,
+                        failedStream = lastResolved
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        val activeNow = player.currentMediaItem
+                        if (activeNow == null || activeNow.mediaId != mediaId) {
+                            return@withContext
+                        }
+                        if (backup == null) {
+                            broadcastRecoveryFailed(error.localizedMessage ?: error.errorCodeName)
+                            return@withContext
+                        }
+
+                        val safeUrl = if (backup.url.startsWith("http", ignoreCase = true)) {
+                            normalizeHttpsStreamUrl(backup.url)
+                        } else {
+                            backup.url
+                        }
+                        val ua = backup.userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT
+                        val recorded = backup.copy(url = safeUrl)
+                        lastResolvedByTrackId[mediaId] = recorded
+                        if (safeUrl.startsWith("https://")) {
+                            trimUrlMapIfNeeded()
+                            urlToUserAgentMap[safeUrl] = ua
+                        }
+
+                        val targetIdx = player.currentMediaItemIndex
+                        if (targetIdx == C.INDEX_UNSET) return@withContext
+                        val updatedItem = if (isHlsStream(safeUrl, recorded.mimeType)) {
+                            activeNow.buildUpon()
+                                .setUri(Uri.parse(safeUrl))
+                                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                                .build()
+                        } else if (!safeUrl.startsWith("http", ignoreCase = true)) {
+                            activeNow.buildUpon()
+                                .setUri(Uri.parse(safeUrl))
+                                .setMimeType(null)
+                                .build()
+                        } else {
+                            activeNow.buildUpon()
+                                .setUri(buildServiceTrackUri(mediaId))
+                                .setMimeType(null)
+                                .build()
+                        }
+                        player.replaceMediaItem(targetIdx, updatedItem)
+                        player.seekTo(targetIdx, resumePositionMs)
+                        player.prepare()
+                        player.play()
+                    }
                 }
             }
         })
@@ -206,6 +331,28 @@ class SonaraPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(SonaraSessionCallback())
             .build()
+    }
+
+    private fun isRecoverableSourceError(error: PlaybackException): Boolean {
+        val code = error.errorCode
+        if (code in 2000..2008 || code in 3001..3004) return true
+        return error.message?.contains("Source error", ignoreCase = true) == true
+    }
+
+    private fun broadcastRecoveryFailed(message: String) {
+        val args = Bundle().apply {
+            putString(ARG_ERROR_MESSAGE, message)
+        }
+        mediaSession?.broadcastCustomCommand(
+            SessionCommand(CMD_RECOVERY_FAILED, Bundle.EMPTY),
+            args
+        )
+    }
+
+    private fun trimUrlMapIfNeeded() {
+        if (urlToUserAgentMap.size > 120) {
+            urlToUserAgentMap.keys.take(40).forEach { urlToUserAgentMap.remove(it) }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -238,6 +385,7 @@ class SonaraPlaybackService : MediaSessionService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(SessionCommand(CMD_SET_GAPLESS, Bundle.EMPTY))
+                .add(SessionCommand(CMD_RECOVERY_FAILED, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -265,7 +413,23 @@ class SonaraPlaybackService : MediaSessionService() {
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> {
             val resolved = mediaItems.map { item ->
+                val cachedStream = if (item.mediaId.isNotBlank()) {
+                    musicRepo.getCachedResolvedStream(item.mediaId)
+                } else null
+
+                if (cachedStream != null && cachedStream.url.startsWith("http", ignoreCase = true)) {
+                    val safeUrl = normalizeHttpsStreamUrl(cachedStream.url)
+                    urlToUserAgentMap[safeUrl] = cachedStream.userAgent ?: DEFAULT_USER_AGENT
+                    lastResolvedByTrackId[item.mediaId] = cachedStream.copy(url = safeUrl)
+                }
+
                 val withUri = when {
+                    cachedStream != null && isHlsStream(cachedStream.url, cachedStream.mimeType) -> {
+                        item.buildUpon()
+                            .setUri(Uri.parse(normalizeHttpsStreamUrl(cachedStream.url)))
+                            .setMimeType(MimeTypes.APPLICATION_M3U8)
+                            .build()
+                    }
                     item.localConfiguration != null -> item
                     item.requestMetadata.mediaUri != null -> item.buildUpon()
                         .setUri(item.requestMetadata.mediaUri)
@@ -298,6 +462,84 @@ class SonaraPlaybackService : MediaSessionService() {
                 }
             }.toMutableList()
             return Futures.immediateFuture(resolved)
+        }
+    }
+}
+
+/**
+ * Custom HTTP DataSource.Factory that preserves per-stream User-Agent headers cleanly across
+ * progressive audio requests, cross-protocol HTTP redirects, and HLS manifest/segment fetches.
+ * Media3's DefaultHttpDataSource overwrites dataSpec's User-Agent if factory.userAgent is non-null,
+ * so we construct/configure the delegate per open(DataSpec) with the exact matching User-Agent.
+ */
+@OptIn(UnstableApi::class)
+private class DynamicUserAgentHttpDataSourceFactory(
+    private val urlToUserAgentLookup: (String) -> String?,
+    private val activeTrackUaLookup: () -> String?
+) : DataSource.Factory {
+
+    override fun createDataSource(): DataSource {
+        return DynamicUserAgentHttpDataSource(urlToUserAgentLookup, activeTrackUaLookup)
+    }
+
+    private class DynamicUserAgentHttpDataSource(
+        private val urlToUserAgentLookup: (String) -> String?,
+        private val activeTrackUaLookup: () -> String?
+    ) : DataSource {
+        private val listeners = ArrayList<TransferListener>()
+        private var currentDelegate: DefaultHttpDataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            listeners.add(transferListener)
+            currentDelegate?.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val rawUrl = dataSpec.uri.toString()
+            val safeUrl = if (rawUrl.startsWith("http", ignoreCase = true)) {
+                normalizeHttpsStreamUrl(rawUrl)
+            } else {
+                rawUrl
+            }
+            val effectiveUa = dataSpec.httpRequestHeaders["User-Agent"]?.takeIf { it.isNotBlank() }
+                ?: urlToUserAgentLookup(safeUrl)
+                ?: urlToUserAgentLookup(rawUrl)
+                ?: activeTrackUaLookup()?.takeIf { it.isNotBlank() }
+                ?: SonaraPlaybackService.DEFAULT_USER_AGENT
+
+            val delegate = DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000)
+                .setUserAgent(effectiveUa)
+                .createDataSource()
+            listeners.forEach { delegate.addTransferListener(it) }
+            currentDelegate = delegate
+
+            val normalizedSpec = if (safeUrl != rawUrl) {
+                dataSpec.buildUpon().setUri(Uri.parse(safeUrl)).build()
+            } else {
+                dataSpec
+            }
+            return delegate.open(normalizedSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return currentDelegate?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        }
+
+        override fun getUri(): Uri? = currentDelegate?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> {
+            return currentDelegate?.responseHeaders ?: emptyMap()
+        }
+
+        override fun close() {
+            try {
+                currentDelegate?.close()
+            } finally {
+                currentDelegate = null
+            }
         }
     }
 }

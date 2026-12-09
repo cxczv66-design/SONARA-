@@ -11,7 +11,6 @@
     <string name="welcome_headline_3">دائماً على\nإيقاعك</string>
     <string name="welcome_subtitle_3">تشغيل سلس دون إنترنت أينما كنت.</string>
     <string name="welcome_get_started">ابدأ الآن</string>
-    <string name="welcome_continue_google">المتابعة باستخدام Google</string>
 
     <!-- Navigation -->
     <string name="nav_home">الرئيسية</string>
@@ -57,6 +56,7 @@
     <string name="playlist_created_toast">تم إنشاء قائمة \"%1$s\"</string>
     <string name="action_create">إنشاء</string>
     <string name="action_cancel">إلغاء</string>
+    <string name="action_save">حفظ</string>
     <string name="action_ok">حسناً</string>
 
     <!-- Now Playing -->
@@ -135,12 +135,8 @@
     <string name="cd_splash_listener">ظل مستمع SONARA</string>
     <string name="cd_welcome_listener">مستمع مندمج مع الموسيقى</string>
 
-    <!-- System Integration, Auth, Local Audio & Equalizer -->
+    <!-- System Integration, Local Audio & Equalizer -->
     <string name="notification_channel_playback">تشغيل SONARA</string>
-    <string name="google_signin_config_missing">أضف معرّف عميل الويب لتفعيل Google، أو اضغط ابدأ الآن للاستماع كضيف.</string>
-    <string name="google_signin_no_account">لا يوجد حساب Google على هذا الجهاز. يمكنك الضغط على ابدأ الآن كضيف.</string>
-    <string name="google_signin_unexpected_credential">نوع بيانات الاعتماد غير مدعوم.</string>
-    <string name="google_signin_failed">تعذّر تسجيل الدخول عبر Google. يرجى المحاولة مجدداً.</string>
     <string name="library_device_audio">صوتيات الجهاز</string>
     <string name="downloads_device_local">على الجهاز</string>
     <string name="device_audio_permission_title">تشغيل الملفات الصوتية المحفوظة على جهازك</string>
@@ -152,7 +148,10 @@
     <string name="queue_remove">إزالة من القائمة</string>
     <string name="eq_enable_label">معادل الصوت الفعلي</string>
     <string name="eq_device_unsupported">يتفعّل معادل الصوت الفعلي تلقائياً أثناء تشغيل الصوت</string>
-    <string name="guest_mode_badge">مستمع ضيف</string>
+    <string name="local_profile_default_name">مستمع SONARA</string>
+    <string name="settings_tap_to_edit_name">ملف محلي • اضغط لتعديل الاسم</string>
+    <string name="settings_edit_profile_title">تعديل الاسم</string>
+    <string name="settings_display_name_label">الاسم الظاهر</string>
 
     <!-- التحديث التلقائي داخل التطبيق -->
     <string name="update_title">يتوفر تحديث جديد</string>

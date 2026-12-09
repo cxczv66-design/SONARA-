@@ -10,13 +10,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.lifecycleScope
-import com.example.data.SonaraCore
 import com.example.player.SonaraPlaybackService
 import com.example.ui.navigation.SonaraApp
 import com.example.updater.AppUpdateManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -35,11 +31,6 @@ class MainActivity : AppCompatActivity() {
                 openNowPlayingTrigger = openNowPlayingTrigger,
                 openUpdateDialogTrigger = openUpdateDialogTrigger
             )
-        }
-        window.decorView.post {
-            lifecycleScope.launch(Dispatchers.IO) {
-                SonaraCore.getInstance(applicationContext).appUpdateManager.checkOnStartupIfNeeded()
-            }
         }
     }
 

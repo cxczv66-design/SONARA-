@@ -8,15 +8,21 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import com.example.data.SonaraCore
+import com.example.data.remote.ResolvedAudioStream
+import com.example.data.remote.isHlsStream
+import com.example.data.remote.normalizeHttpsStreamUrl
 import com.example.model.ArtworkUrlHelper
 import com.example.model.RepeatMode
 import com.example.model.TrackItem
+import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +93,9 @@ class PlaybackClient(
     context: Context,
     private val artworkBytesProvider: (String) -> ByteArray? = { id ->
         SonaraCore.getInstance(context).musicRepository.getCachedArtworkBytes(id)
+    },
+    private val resolvedStreamProvider: (String) -> ResolvedAudioStream? = { id ->
+        SonaraCore.getInstance(context).musicRepository.getCachedResolvedStream(id)
     }
 ) {
 
@@ -97,6 +106,7 @@ class PlaybackClient(
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
     private var pendingServiceRecoveryMediaId: String? = null
+    private var pendingServiceRecoveryJob: Job? = null
     private val pendingTransitionGuard = PendingTransitionGuard(
         scope = scope,
         timeoutMs = 5000L,
@@ -106,10 +116,36 @@ class PlaybackClient(
     private val _snapshot = MutableStateFlow(Media3PlaybackSnapshot())
     val snapshot: StateFlow<Media3PlaybackSnapshot> = _snapshot.asStateFlow()
 
+    private val controllerListener = object : MediaController.Listener {
+        override fun onCustomCommand(
+            controller: MediaController,
+            command: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (command.customAction == SonaraPlaybackService.CMD_RECOVERY_FAILED) {
+                val msg = args.getString(SonaraPlaybackService.ARG_ERROR_MESSAGE)
+                    ?: "Unable to play this track."
+                pendingServiceRecoveryMediaId = null
+                pendingServiceRecoveryJob?.cancel()
+                pendingTransitionGuard.clear()
+                _snapshot.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        playbackError = msg
+                    )
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(controller, command, args)
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 pendingServiceRecoveryMediaId = null
+                pendingServiceRecoveryJob?.cancel()
             }
             syncFromController()
         }
@@ -117,12 +153,14 @@ class PlaybackClient(
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 pendingServiceRecoveryMediaId = null
+                pendingServiceRecoveryJob?.cancel()
             }
             syncFromController()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             pendingServiceRecoveryMediaId = null
+            pendingServiceRecoveryJob?.cancel()
             pendingTransitionGuard.onTransition(mediaItem?.mediaId)
             syncFromController()
         }
@@ -143,18 +181,33 @@ class PlaybackClient(
             // Never allow UI to stay locked on a stale pending ID if an error occurs
             pendingTransitionGuard.clear()
             val currentId = controller?.currentMediaItem?.mediaId
-            val isRecoverableHttp =
-                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+            val isRecoverable =
+                error.errorCode in 2000..2008 ||
+                    error.errorCode in 3001..3004 ||
+                    error.message?.contains("Source error", ignoreCase = true) == true
 
-            // Let SonaraPlaybackService complete one transparent failover retry before surfacing error
-            if (isRecoverableHttp && currentId != null && pendingServiceRecoveryMediaId != currentId) {
+            // Let SonaraPlaybackService complete transparent backup stream recovery before surfacing error
+            if (isRecoverable && currentId != null && pendingServiceRecoveryMediaId != currentId) {
                 pendingServiceRecoveryMediaId = currentId
+                pendingServiceRecoveryJob?.cancel()
+                pendingServiceRecoveryJob = scope.launch {
+                    delay(12_000L)
+                    if (pendingServiceRecoveryMediaId == currentId) {
+                        pendingServiceRecoveryMediaId = null
+                        _snapshot.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                playbackError = error.localizedMessage ?: error.errorCodeName
+                            )
+                        }
+                    }
+                }
                 Log.w("PlaybackClient", "Transient playback error (${error.errorCodeName}) for $currentId; waiting on service failover")
                 return
             }
 
+            pendingServiceRecoveryJob?.cancel()
             Log.e("PlaybackClient", "Player error: ${error.errorCodeName}", error)
             _snapshot.update {
                 it.copy(
@@ -169,7 +222,9 @@ class PlaybackClient(
     fun connect() {
         if (controllerFuture != null) return
         val token = SessionToken(appContext, ComponentName(appContext, SonaraPlaybackService::class.java))
-        val future = MediaController.Builder(appContext, token).buildAsync()
+        val future = MediaController.Builder(appContext, token)
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
@@ -190,6 +245,7 @@ class PlaybackClient(
 
     fun beginOptimisticTrackTransition(trackId: String) {
         pendingServiceRecoveryMediaId = null
+        pendingServiceRecoveryJob?.cancel()
         pendingTransitionGuard.begin(trackId)
         _snapshot.update {
             it.copy(
@@ -412,22 +468,29 @@ class PlaybackClient(
             metadataBuilder.setArtworkData(cachedArtBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
         }
 
-        // Use sonara:// URI for remote streams so SonaraPlaybackService's ResolvingDataSource
-        // always resolves & refreshes URLs directly—even on lock-screen skips in background.
-        val effectiveUri = if (uri.startsWith("file://") || uri.startsWith("content://")) {
-            Uri.parse(uri)
+        val cachedStream = resolvedStreamProvider(id)
+        val isLocal = uri.startsWith("file://") || uri.startsWith("content://")
+        val builder = MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(metadataBuilder.build())
+
+        if (isLocal) {
+            builder.setUri(Uri.parse(uri))
+        } else if (cachedStream != null && isHlsStream(cachedStream.url, cachedStream.mimeType)) {
+            builder
+                .setUri(Uri.parse(normalizeHttpsStreamUrl(cachedStream.url)))
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
         } else {
-            SonaraPlaybackService.buildServiceTrackUri(id)
+            // Use sonara:// URI for progressive remote streams so SonaraPlaybackService's ResolvingDataSource
+            // always resolves & refreshes URLs directly—even on lock-screen skips in background.
+            builder.setUri(SonaraPlaybackService.buildServiceTrackUri(id))
         }
 
-        return MediaItem.Builder()
-            .setMediaId(id)
-            .setUri(effectiveUri)
-            .setMediaMetadata(metadataBuilder.build())
-            .build()
+        return builder.build()
     }
 
     fun release() {
+        pendingServiceRecoveryJob?.cancel()
         pendingTransitionGuard.clear()
         positionTickerJob?.cancel()
         controller?.removeListener(playerListener)

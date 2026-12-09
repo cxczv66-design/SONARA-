@@ -144,7 +144,7 @@ fun ArtistScreen(
                     modifier = Modifier
                         .size(148.dp)
                         .shadow(
-                            elevation = 18.dp,
+                            elevation = 10.dp,
                             shape = CircleShape,
                             ambientColor = Color.White.copy(alpha = 0.35f),
                             spotColor = SonaraCyanGlow

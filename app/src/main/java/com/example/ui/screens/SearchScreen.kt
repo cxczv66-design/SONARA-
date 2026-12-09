@@ -150,7 +150,7 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .height(52.dp)
                     .shadow(
-                        elevation = 14.dp,
+                        elevation = 8.dp,
                         shape = shape,
                         ambientColor = SonaraElectricBlue,
                         spotColor = SonaraElectricBlue

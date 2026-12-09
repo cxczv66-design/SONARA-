@@ -68,7 +68,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
-import com.example.auth.GoogleSignInResult
 import com.example.data.local.LocalAudioScanner
 import com.example.model.MiniPlayerMode
 import com.example.ui.components.SonaraBackground
@@ -113,6 +112,15 @@ object SonaraRoutes {
     fun collection(id: String) = "collection/$id"
     fun artist(id: String) = "artist/$id"
 }
+
+private val ROUTES_WITH_MINI_PLAYER = setOf(
+    SonaraRoutes.HOME,
+    SonaraRoutes.SEARCH,
+    SonaraRoutes.LIBRARY,
+    SonaraRoutes.COLLECTION,
+    SonaraRoutes.ARTIST,
+    SonaraRoutes.DOWNLOADS
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,7 +202,6 @@ fun SonaraApp(
 
             var showDevicesSheet by remember { mutableStateOf(false) }
             var showVoiceSheet by remember { mutableStateOf(false) }
-            var isGoogleSigningIn by remember { mutableStateOf(false) }
 
             // Handle lock-screen / notification tap opening directly to Now Playing
             LaunchedEffect(openNowPlayingTrigger) {
@@ -240,15 +247,7 @@ fun SonaraApp(
                 }
             }
 
-            val routesWithMiniPlayerAndNav = setOf(
-                SonaraRoutes.HOME,
-                SonaraRoutes.SEARCH,
-                SonaraRoutes.LIBRARY,
-                SonaraRoutes.COLLECTION,
-                SonaraRoutes.ARTIST,
-                SonaraRoutes.DOWNLOADS
-            )
-            val showOverlayBar = currentRoute in routesWithMiniPlayerAndNav
+            val showOverlayBar = currentRoute in ROUTES_WITH_MINI_PLAYER
 
             val activeTab = when (currentRoute) {
                 SonaraRoutes.HOME -> SonaraNavTab.HOME
@@ -257,7 +256,9 @@ fun SonaraApp(
                 else -> SonaraNavTab.HOME
             }
 
-            val bottomContentPadding = PaddingValues(bottom = if (showOverlayBar) 168.dp else 24.dp)
+            val bottomContentPadding = remember(showOverlayBar) {
+                PaddingValues(bottom = if (showOverlayBar) 168.dp else 24.dp)
+            }
 
             SonaraBackground {
                 NavHost(
@@ -293,33 +294,11 @@ fun SonaraApp(
                     composable(SonaraRoutes.WELCOME) {
                         WelcomeScreen(
                             isArabic = prefs.isArabic,
-                            isGoogleSignInLoading = isGoogleSigningIn,
                             onToggleLanguage = { viewModel.toggleLanguage() },
                             onGetStarted = {
                                 viewModel.enterGuestMode()
                                 navController.navigate(SonaraRoutes.HOME) {
                                     popUpTo(SonaraRoutes.WELCOME) { inclusive = true }
-                                }
-                            },
-                            onContinueWithGoogle = {
-                                scope.launch {
-                                    isGoogleSigningIn = true
-                                    val res = viewModel.signInWithGoogle(baseContext)
-                                    isGoogleSigningIn = false
-                                    when (res) {
-                                        is GoogleSignInResult.Success -> {
-                                            navController.navigate(SonaraRoutes.HOME) {
-                                                popUpTo(SonaraRoutes.WELCOME) { inclusive = true }
-                                            }
-                                        }
-                                        is GoogleSignInResult.Unavailable -> {
-                                            snackbarHostState.showSnackbar(res.message)
-                                        }
-                                        is GoogleSignInResult.Error -> {
-                                            snackbarHostState.showSnackbar(res.message)
-                                        }
-                                        GoogleSignInResult.Cancelled -> Unit
-                                    }
                                 }
                             }
                         )
@@ -590,6 +569,7 @@ fun SonaraApp(
                             onToggleLanguage = viewModel::toggleLanguage,
                             onOpenDownloads = { navController.navigate(SonaraRoutes.DOWNLOADS) },
                             onCheckForUpdates = { viewModel.checkForAppUpdate(manual = true) },
+                            onUpdateDisplayName = viewModel::updateDisplayName,
                             onSetNotifications = { enabled ->
                                 if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                     ContextCompat.checkSelfPermission(

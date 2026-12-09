@@ -11,7 +11,6 @@
     <string name="welcome_headline_3">Always In\nYour Rhythm</string>
     <string name="welcome_subtitle_3">Seamless offline playback wherever you go.</string>
     <string name="welcome_get_started">Get Started</string>
-    <string name="welcome_continue_google">Continue with Google</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -57,6 +56,7 @@
     <string name="playlist_created_toast">Created playlist \"%1$s\"</string>
     <string name="action_create">Create</string>
     <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
     <string name="action_ok">OK</string>
 
     <!-- Now Playing -->
@@ -135,13 +135,8 @@
     <string name="cd_splash_listener">SONARA listener silhouette</string>
     <string name="cd_welcome_listener">Listener immersed in music</string>
 
-    <!-- System Integration, Auth, Local Audio & Equalizer -->
+    <!-- System Integration, Local Audio & Equalizer -->
     <string name="notification_channel_playback">SONARA Playback</string>
-    <string name="google_web_client_id" translatable="false"></string>
-    <string name="google_signin_config_missing">Add your Google Web Client ID to enable Google Sign-In, or tap Get Started for Guest mode.</string>
-    <string name="google_signin_no_account">No Google account found on this device. Tap Get Started to listen as Guest.</string>
-    <string name="google_signin_unexpected_credential">Unsupported credential returned.</string>
-    <string name="google_signin_failed">Google Sign-In failed. Please try again.</string>
     <string name="library_device_audio">Device Audio</string>
     <string name="downloads_device_local">On Device</string>
     <string name="device_audio_permission_title">Play audio files stored on this device</string>
@@ -153,7 +148,10 @@
     <string name="queue_remove">Remove from queue</string>
     <string name="eq_enable_label">Hardware Equalizer</string>
     <string name="eq_device_unsupported">Hardware equalizer activates automatically during active audio playback</string>
-    <string name="guest_mode_badge">Guest Listener</string>
+    <string name="local_profile_default_name">SONARA Listener</string>
+    <string name="settings_tap_to_edit_name">Local Profile • Tap to edit name</string>
+    <string name="settings_edit_profile_title">Edit Display Name</string>
+    <string name="settings_display_name_label">Display Name</string>
 
     <!-- In-App Self-Updater -->
     <string name="update_title">Update Available</string>

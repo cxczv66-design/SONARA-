@@ -7,8 +7,6 @@ import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
-import com.example.auth.GoogleSignInResult
-import com.example.auth.SonaraAuthManager
 import com.example.data.SonaraCore
 import com.example.data.SonaraSampleCatalog
 import com.example.data.SonaraUserPreferences
@@ -51,6 +49,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -471,17 +471,20 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = LibraryUiState()
     )
 
+    private val mappedDownloadsFlow = musicRepo.downloadsFlow
+        .map { dbDownloads -> dbDownloads.map { it.toTrackItem() } }
+        .flowOn(Dispatchers.IO)
+
     val downloadsState: StateFlow<DownloadsUiState> = combine(
         _selectedDownloadsFilter,
-        musicRepo.downloadsFlow,
+        mappedDownloadsFlow,
         _localDeviceTracks,
         _hasAudioPermission
-    ) { filter, dbDownloads, localTracks, hasPerm ->
-        val downloadedTracks = dbDownloads.map { it.toTrackItem() }
+    ) { filter, downloadedTracks, localTracks, hasPerm ->
         registerTracks(downloadedTracks)
 
-        val activeDownload = dbDownloads.firstOrNull {
-            it.status == DownloadStatus.DOWNLOADING.name || it.status == DownloadStatus.QUEUED.name
+        val activeDownload = downloadedTracks.firstOrNull {
+            it.downloadProgress != null && !it.isDownloaded
         }
 
         val filtered = when (filter) {
@@ -504,8 +507,8 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
             totalSizeMb = totalMb,
             storageQuotaRatio = if (totalCount == 0) 0.04f else quotaRatio,
             tracks = filtered,
-            activeDownloadTrackId = activeDownload?.trackId.orEmpty(),
-            activeDownloadProgress = activeDownload?.progress ?: 0f,
+            activeDownloadTrackId = activeDownload?.id.orEmpty(),
+            activeDownloadProgress = activeDownload?.downloadProgress ?: 0f,
             hasAudioPermission = hasPerm,
             deviceTracksCount = localTracks.size
         )
@@ -522,13 +525,15 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
         observeQueuePrefetch()
         observePreferenceEffects()
         viewModelScope.launch {
-            delay(180L)
-            playbackClient.connect()
+            delay(250L)
             loadHomeCatalog(MoodFilter.ALL)
+            delay(120L)
+            playbackClient.connect()
+            delay(150L)
             refreshLocalAudioIfPermitted()
         }
         viewModelScope.launch(Dispatchers.IO) {
-            delay(500L)
+            delay(1200L)
             updateManager.checkOnStartupIfNeeded()
         }
     }
@@ -715,31 +720,28 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun enterGuestMode() {
         viewModelScope.launch {
+            val currentName = userPreferences.value.userProfile.displayName.takeIf { it.isNotBlank() }
+                ?: appContext.getString(R.string.local_profile_default_name)
             prefsRepo.saveUserProfile(
                 UserProfile(
-                    displayName = appContext.getString(R.string.guest_mode_badge),
-                    email = "guest@sonara.audio",
+                    displayName = currentName,
+                    email = "local@sonara.audio",
                     avatarUrl = null,
-                    isGuest = true,
-                    isSignedInWithGoogle = false
+                    isGuest = false
                 )
             )
             prefsRepo.setOnboardingDone(true)
         }
     }
 
-    suspend fun signInWithGoogle(activityContext: Context): GoogleSignInResult {
-        val result = SonaraAuthManager.signInWithGoogle(activityContext)
-        if (result is GoogleSignInResult.Success) {
-            prefsRepo.saveUserProfile(result.profile)
-            prefsRepo.setOnboardingDone(true)
+    fun updateDisplayName(name: String) {
+        viewModelScope.launch {
+            prefsRepo.updateDisplayName(name)
         }
-        return result
     }
 
     fun logOut() {
         viewModelScope.launch {
-            SonaraAuthManager.signOut(appContext)
             prefsRepo.clearUserProfileForLogout()
         }
     }

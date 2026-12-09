@@ -148,6 +148,13 @@ class PipedInstanceManager(
         return null
     }
 
+    fun reportInstanceFailure(sourceTag: String?) {
+        val raw = sourceTag?.removePrefix("piped:")?.trimEnd('/') ?: return
+        if (raw.isNotBlank()) {
+            failedUntilMs[raw] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+        }
+    }
+
     suspend fun resolveAudioStream(
         videoId: String,
         quality: AudioQualityOption
@@ -171,16 +178,27 @@ class PipedInstanceManager(
                             val mime = stream.mimeType.orEmpty().lowercase()
                             url.startsWith("http") &&
                                 stream.videoOnly != true &&
-                                mime.startsWith("audio/")
+                                mime.startsWith("audio/") &&
+                                !isHlsStream(url, mime)
                         }
                     val chosen = selectBestPipedStream(candidates, quality)
                     if (chosen != null && !chosen.url.isNullOrBlank()) {
                         markSuccess(rawBase)
                         ResolvedAudioStream(
-                            url = chosen.url,
+                            url = normalizeHttpsStreamUrl(chosen.url),
                             mimeType = chosen.mimeType ?: "audio/mp4",
                             bitrateBps = chosen.bitrate ?: 128_000,
-                            userAgent = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36"
+                            userAgent = PIPED_UA,
+                            sourceTag = "piped:$rawBase"
+                        )
+                    } else if (!streams.hls.isNullOrBlank() && streams.hls.startsWith("http")) {
+                        markSuccess(rawBase)
+                        ResolvedAudioStream(
+                            url = normalizeHttpsStreamUrl(streams.hls),
+                            mimeType = "application/x-mpegURL",
+                            bitrateBps = 128_000,
+                            userAgent = PIPED_UA,
+                            sourceTag = "piped:$rawBase"
                         )
                     } else {
                         failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
@@ -281,6 +299,7 @@ class PipedInstanceManager(
 
     companion object {
         private const val INSTANCE_COOLDOWN_MS = 5 * 60 * 1000L
+        private const val PIPED_UA = "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36"
         private const val PIPED_INSTANCES_DIRECTORY_URL = "https://piped-instances.kavin.rocks/"
         private val FALLBACK_INSTANCES = listOf(
             "https://pipedapi.kavin.rocks",

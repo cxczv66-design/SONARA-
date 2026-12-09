@@ -38,21 +38,18 @@ class SonaraPreferencesRepository(private val context: Context) {
         val USER_EMAIL = stringPreferencesKey("user_email")
         val USER_AVATAR = stringPreferencesKey("user_avatar")
         val IS_GUEST = booleanPreferencesKey("is_guest")
-        val IS_GOOGLE_USER = booleanPreferencesKey("is_google_user")
     }
 
     val preferencesFlow: Flow<SonaraUserPreferences> = context.sonaraDataStore.data.map { prefs ->
         val qualityName = prefs[Keys.AUDIO_QUALITY] ?: AudioQualityOption.HIGH.name
         val quality = runCatching { AudioQualityOption.valueOf(qualityName) }
             .getOrDefault(AudioQualityOption.HIGH)
-        val isGuest = prefs[Keys.IS_GUEST] ?: true
-        val isGoogle = prefs[Keys.IS_GOOGLE_USER] ?: false
+        val isGuest = prefs[Keys.IS_GUEST] ?: false
         val profile = UserProfile(
-            displayName = prefs[Keys.USER_NAME] ?: if (isGuest) "Guest Listener" else "Alex Mercer",
-            email = prefs[Keys.USER_EMAIL] ?: if (isGuest) "guest@sonara.audio" else "alex@sonara.audio",
+            displayName = prefs[Keys.USER_NAME] ?: "SONARA Listener",
+            email = prefs[Keys.USER_EMAIL] ?: "local@sonara.audio",
             avatarUrl = prefs[Keys.USER_AVATAR],
-            isGuest = isGuest,
-            isSignedInWithGoogle = isGoogle
+            isGuest = isGuest
         )
         SonaraUserPreferences(
             isArabic = prefs[Keys.IS_ARABIC] ?: false,
@@ -99,7 +96,17 @@ class SonaraPreferencesRepository(private val context: Context) {
                 prefs.remove(Keys.USER_AVATAR)
             }
             prefs[Keys.IS_GUEST] = profile.isGuest
-            prefs[Keys.IS_GOOGLE_USER] = profile.isSignedInWithGoogle
+        }
+    }
+
+    suspend fun updateDisplayName(displayName: String) {
+        val clean = displayName.trim().ifBlank { "SONARA Listener" }
+        context.sonaraDataStore.edit { prefs ->
+            prefs[Keys.USER_NAME] = clean
+            if (prefs[Keys.USER_EMAIL].isNullOrBlank()) {
+                prefs[Keys.USER_EMAIL] = "local@sonara.audio"
+            }
+            prefs[Keys.IS_GUEST] = false
         }
     }
 
@@ -110,8 +117,7 @@ class SonaraPreferencesRepository(private val context: Context) {
     suspend fun clearUserProfileForLogout() {
         context.sonaraDataStore.edit { prefs ->
             prefs[Keys.ONBOARDING_DONE] = false
-            prefs[Keys.IS_GUEST] = true
-            prefs[Keys.IS_GOOGLE_USER] = false
+            prefs[Keys.IS_GUEST] = false
             prefs.remove(Keys.USER_NAME)
             prefs.remove(Keys.USER_EMAIL)
             prefs.remove(Keys.USER_AVATAR)

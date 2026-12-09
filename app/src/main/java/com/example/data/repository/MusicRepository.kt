@@ -23,11 +23,12 @@ import com.example.data.remote.InvidiousClient
 import com.example.data.remote.PipedInstanceManager
 import com.example.data.remote.PipedSearchItemDto
 import com.example.data.remote.ResolvedAudioStream
+import com.example.data.remote.executeCancellable
+import com.example.data.remote.normalizeHttpsStreamUrl
+import com.example.data.remote.raceFirstNonNull
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
-import com.example.data.remote.executeCancellable
-import com.example.data.remote.raceFirstNonNull
 import com.example.model.ArtistAlbumSummary
 import com.example.model.ArtistDetail
 import com.example.model.ArtworkUrlHelper
@@ -125,6 +126,33 @@ class MusicRepository(
     fun invalidateStreamCache(trackId: String) {
         AudioQualityOption.entries.forEach { q ->
             streamCache.remove(streamCacheKey(trackId, q))
+        }
+    }
+
+    fun getCachedResolvedStream(
+        trackId: String,
+        quality: AudioQualityOption = AudioQualityOption.HIGH
+    ): ResolvedAudioStream? {
+        val now = System.currentTimeMillis()
+        val exact = streamCache[streamCacheKey(trackId, quality)]
+        if (exact != null && (now - exact.fetchedAtMs) < STREAM_CACHE_TTL_MS) {
+            return exact
+        }
+        return AudioQualityOption.entries
+            .asSequence()
+            .mapNotNull { q -> streamCache[streamCacheKey(trackId, q)] }
+            .firstOrNull { (now - it.fetchedAtMs) < STREAM_CACHE_TTL_MS }
+    }
+
+    fun reportStreamPlaybackFailure(trackId: String, failedStream: ResolvedAudioStream?) {
+        invalidateStreamCache(trackId)
+        val tag = failedStream?.sourceTag ?: failedStream?.userAgent ?: return
+        when {
+            tag.startsWith("innertube:") || failedStream?.sourceTag == null -> {
+                innerTubeClient.reportClientFailure(tag)
+            }
+            tag.startsWith("piped:") -> pipedManager.reportInstanceFailure(tag)
+            tag.startsWith("invidious:") -> invidiousClient.reportInstanceFailure(tag)
         }
     }
 
@@ -632,6 +660,53 @@ class MusicRepository(
         return resolvePlayableAudio(trackId, track, quality, forceRefresh)
     }
 
+    suspend fun resolveBackupAudioForSourceError(
+        trackId: String,
+        failedStream: ResolvedAudioStream?
+    ): ResolvedAudioStream? = withContext(Dispatchers.IO) {
+        reportStreamPlaybackFailure(trackId, failedStream)
+        val quality = runCatching { prefsRepo.getCurrentAudioQuality() }.getOrDefault(AudioQualityOption.HIGH)
+        val track = knownTracks[trackId] ?: loadTrackFallbackFromDb(trackId)
+
+        var backup: ResolvedAudioStream? = null
+        if (trackId.startsWith("ytm_")) {
+            val videoId = trackId.removePrefix("ytm_")
+            // 1. Race Piped + Invidious first, excluding failed InnerTube client
+            backup = raceFirstNonNull(
+                listOf(
+                    { pipedManager.resolveAudioStream(videoId, quality) },
+                    { invidiousClient.resolveAudioStream(videoId, quality) }
+                )
+            )
+            // 2. Try another InnerTube client (failed one is now on cooldown)
+            if (backup == null) {
+                backup = innerTubeClient.resolveAudioStreamUrl(videoId, quality)
+            }
+            // 3. Alternate "<title> <artist> audio" match via Piped / Invidious / InnerTube
+            if (backup == null && track != null) {
+                backup = resolveViaAlternateAudioSearch(track, excludeVideoId = videoId, quality = quality)
+            }
+            // 4. Audius fallback
+            if (backup == null && track != null) {
+                backup = resolveViaAudiusFallback(track.title, track.artist)
+            }
+        } else {
+            backup = resolvePlayableAudio(trackId, track, quality, forceRefresh = true)
+        }
+
+        val normalized = backup?.let {
+            if (it.url.startsWith("http", ignoreCase = true)) {
+                it.copy(url = normalizeHttpsStreamUrl(it.url))
+            } else {
+                it
+            }
+        }
+        if (normalized != null && normalized.url.startsWith("https://")) {
+            streamCache[streamCacheKey(trackId, quality)] = normalized
+        }
+        normalized
+    }
+
     suspend fun resolvePlayableUri(
         track: TrackItem,
         quality: AudioQualityOption = AudioQualityOption.HIGH,
@@ -639,7 +714,7 @@ class MusicRepository(
     ): String {
         registerKnownTracks(listOf(track))
         return resolvePlayableAudio(track.id, track, quality, forceRefresh)?.url
-            ?: track.streamUrl
+            ?: track.streamUrl?.let { normalizeHttpsStreamUrl(it) }
             ?: hostManager.buildStreamUrl(track.id)
     }
 
@@ -732,12 +807,14 @@ class MusicRepository(
             // 4C. Audius Track ID
             if (!forceRefresh) {
                 val directUrl = track?.streamUrl?.takeIf { it.startsWith("http") }
+                    ?.let { normalizeHttpsStreamUrl(it) }
                     ?: hostManager.buildStreamUrl(trackId)
                 resolved = ResolvedAudioStream(
                     url = directUrl,
                     mimeType = "audio/mpeg",
                     bitrateBps = 192_000,
-                    userAgent = "SONARA/1.0 Android"
+                    userAgent = "SONARA/1.0 Android",
+                    sourceTag = "audius:${hostManager.currentHost}"
                 )
             } else {
                 val rotatedApi = runCatching { hostManager.rotateHostAndGetApi() }.getOrNull()
@@ -748,7 +825,8 @@ class MusicRepository(
                             url = rotatedUrl,
                             mimeType = "audio/mpeg",
                             bitrateBps = 192_000,
-                            userAgent = "SONARA/1.0 Android"
+                            userAgent = "SONARA/1.0 Android",
+                            sourceTag = "audius:${hostManager.currentHost}"
                         )
                     }
                 }
@@ -759,10 +837,17 @@ class MusicRepository(
             }
         }
 
-        if (resolved != null && resolved.url.startsWith("http")) {
-            streamCache[cacheKey] = resolved
+        val normalizedResolved = resolved?.let {
+            if (it.url.startsWith("http", ignoreCase = true)) {
+                it.copy(url = normalizeHttpsStreamUrl(it.url))
+            } else {
+                it
+            }
         }
-        resolved
+        if (normalizedResolved != null && normalizedResolved.url.startsWith("https://")) {
+            streamCache[cacheKey] = normalizedResolved
+        }
+        normalizedResolved
     }
 
     private suspend fun resolveVideoStreamWithFailover(
@@ -897,13 +982,14 @@ class MusicRepository(
                 ?.filter { it.id.isNotBlank() }
                 .orEmpty()
             for (match in matches.take(3)) {
-                val url = hostManager.buildStreamUrl(match.id)
+                val url = normalizeHttpsStreamUrl(hostManager.buildStreamUrl(match.id))
                 if (isStreamReachable(url)) {
                     return ResolvedAudioStream(
                         url = url,
                         mimeType = "audio/mpeg",
                         bitrateBps = 192_000,
-                        userAgent = "SONARA/1.0 Android"
+                        userAgent = "SONARA/1.0 Android",
+                        sourceTag = "audius:${hostManager.currentHost}"
                     )
                 }
             }

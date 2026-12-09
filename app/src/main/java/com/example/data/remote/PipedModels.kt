@@ -8,8 +8,28 @@ data class ResolvedAudioStream(
     val mimeType: String,
     val bitrateBps: Int,
     val userAgent: String? = null,
+    val sourceTag: String? = null,
     val fetchedAtMs: Long = System.currentTimeMillis()
 )
+
+fun normalizeHttpsStreamUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    return when {
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+        trimmed.startsWith("//") -> "https:$trimmed"
+        else -> trimmed
+    }
+}
+
+fun isHlsStream(url: String?, mimeType: String?): Boolean {
+    val u = url?.lowercase().orEmpty()
+    val m = mimeType?.lowercase().orEmpty()
+    return u.contains(".m3u8") ||
+        m.contains("mpegurl") ||
+        m == "application/vnd.apple.mpegurl" ||
+        m == "application/x-mpegurl"
+}
 
 @JsonClass(generateAdapter = true)
 data class PipedInstanceDto(
@@ -37,6 +57,7 @@ data class PipedStreamsResponse(
     val uploaderUrl: String? = null,
     val thumbnailUrl: String? = null,
     val duration: Int? = null,
+    val hls: String? = null,
     val audioStreams: List<PipedAudioStreamDto>? = null
 )
 

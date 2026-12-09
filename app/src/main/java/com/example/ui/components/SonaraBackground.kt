@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Shader
@@ -17,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import com.example.R
 import com.example.ui.theme.SonaraCrimson
@@ -27,20 +29,30 @@ import com.example.ui.theme.SonaraObsidian
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@Volatile
+private var cachedCrystalTextureBrush: ShaderBrush? = null
+
 @Composable
 fun SonaraBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val context = LocalContext.current
-    val textureBrush by produceState<ShaderBrush?>(initialValue = null, context) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                BitmapFactory.decodeResource(context.resources, R.drawable.bg_crystal_texture)?.let { bitmap ->
-                    val shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-                    ShaderBrush(shader)
-                }
-            }.getOrNull()
+    val textureBrush by produceState<ShaderBrush?>(initialValue = cachedCrystalTextureBrush, context) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                cachedCrystalTextureBrush ?: runCatching {
+                    val opts = BitmapFactory.Options().apply {
+                        inScaled = false
+                        inSampleSize = 2
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    BitmapFactory.decodeResource(context.resources, R.drawable.bg_crystal_texture, opts)?.let { bitmap ->
+                        val shader = BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                        ShaderBrush(shader).also { cachedCrystalTextureBrush = it }
+                    }
+                }.getOrNull()
+            }
         }
     }
 
@@ -52,6 +64,7 @@ fun SonaraBackground(
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer()
                 .drawWithCache {
                     val w = size.width
                     val h = size.height

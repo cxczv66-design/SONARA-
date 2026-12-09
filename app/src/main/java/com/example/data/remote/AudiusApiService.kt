@@ -120,7 +120,7 @@ class AudiusHostManager(
     }
 
     fun buildStreamUrl(trackId: String): String {
-        val base = currentHost.trimEnd('/')
+        val base = normalizeHttpsStreamUrl(currentHost).trimEnd('/')
         return "$base/v1/tracks/$trackId/stream?app_name=SONARA"
     }
 

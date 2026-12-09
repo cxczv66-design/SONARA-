@@ -295,7 +295,7 @@ private fun FannedGlassCarousel(
 
         HorizontalPager(
             state = pagerState,
-            beyondViewportPageCount = 2,
+            beyondViewportPageCount = 1,
             contentPadding = PaddingValues(horizontal = horizontalSidePadding),
             pageSpacing = 0.dp,
             key = { index -> cards[index].id },
@@ -307,7 +307,7 @@ private fun FannedGlassCarousel(
             val fraction = absOffset.coerceIn(0f, 1.5f) / 1.5f
             val scale = lerp(1.0f, 0.78f, fraction)
             val cardAlpha = lerp(1.0f, 0.72f, fraction)
-            val rotY = (pageOffset * 12f).coerceIn(-18f, 18f)
+            val rotY = if (absOffset < 0.02f) 0f else (pageOffset * 12f).coerceIn(-18f, 18f)
             val shape = RoundedCornerShape(20.dp)
             val isCentered = page == pagerState.currentPage
 
@@ -318,16 +318,24 @@ private fun FannedGlassCarousel(
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                        rotationY = rotY
+                        if (rotY != 0f) {
+                            rotationY = rotY
+                            cameraDistance = 12f * density
+                        }
                         alpha = cardAlpha
                         translationX = pageOffset * 28.dp.toPx()
-                        cameraDistance = 12f * density
                     }
-                    .shadow(
-                        elevation = if (absOffset < 0.35f) 20.dp else 8.dp,
-                        shape = shape,
-                        ambientColor = Color.Black,
-                        spotColor = Color.Black
+                    .then(
+                        if (absOffset < 0.35f) {
+                            Modifier.shadow(
+                                elevation = 10.dp,
+                                shape = shape,
+                                ambientColor = Color.Black,
+                                spotColor = Color.Black
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
                     .clip(shape)
                     .background(

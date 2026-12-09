@@ -6,9 +6,10 @@
 -keep class kotlin.Metadata { *; }
 -dontwarn kotlin.reflect.**
 
-# SONARA models, remote DTOs, and updater DTOs (Moshi + InnerTube/Piped/Invidious/Audius)
+# SONARA models, remote DTOs, repository state, and updater DTOs (Moshi + InnerTube/Piped/Invidious/Audius)
 -keep class com.example.model.** { *; }
 -keep class com.example.data.remote.** { *; }
+-keep class com.example.data.repository.** { *; }
 -keep class com.example.updater.** { *; }
 
 # Moshi & KSP generated JsonAdapter classes
@@ -35,10 +36,15 @@
 -dontwarn org.codehaus.mojo.animal_sniffer.IgnoreJRERequirement
 
 # OkHttp 3 & Okio
+-keep class okhttp3.** { *; }
+-keep interface okhttp3.** { *; }
+-keep class okio.** { *; }
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**
 -dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
 
 # Room Database entities, DAOs, and generated implementations
 -keep class * extends androidx.room.RoomDatabase { *; }
@@ -53,15 +59,11 @@
 }
 -keep class com.example.data.download.** { *; }
 
-# Media3 / ExoPlayer & PlaybackService
+# Media3 / ExoPlayer (Progressive + HLS + DataSource + PlaybackService)
 -keep class androidx.media3.** { *; }
+-keep interface androidx.media3.** { *; }
 -keep class com.example.player.** { *; }
 -dontwarn androidx.media3.**
-
-# Credential Manager & Google Identity
--keep class androidx.credentials.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
--dontwarn com.google.android.gms.**
 
 # Kotlinx Coroutines
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}

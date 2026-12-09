@@ -97,6 +97,22 @@ class InnerTubeClient(
         return cachedVisitorData
     }
 
+    fun reportClientFailure(sourceTagOrUserAgent: String?) {
+        val normalized = sourceTagOrUserAgent?.trim().orEmpty()
+        if (normalized.isEmpty()) return
+        val clientName = when {
+            normalized.startsWith("innertube:") -> normalized.removePrefix("innertube:")
+            normalized == ANDROID_VR_UA -> "ANDROID_VR"
+            normalized == ANDROID_MUSIC_UA -> "ANDROID_MUSIC"
+            normalized == IOS_UA -> "IOS"
+            normalized == WEB_USER_AGENT -> "TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+            else -> null
+        }
+        if (!clientName.isNullOrBlank()) {
+            clientFailedUntilMs[clientName] = System.currentTimeMillis() + CLIENT_COOLDOWN_MS
+        }
+    }
+
     suspend fun resolveAudioStreamUrl(
         videoId: String,
         quality: AudioQualityOption
@@ -262,11 +278,14 @@ class InnerTubeClient(
                         val fmt = adaptive.optJSONObject(i) ?: continue
                         val mime = fmt.optString("mimeType")
                         val directUrl = fmt.optString("url")
-                        if (mime.startsWith("audio/", ignoreCase = true) && directUrl.startsWith("http")) {
+                        if (mime.startsWith("audio/", ignoreCase = true) &&
+                            directUrl.startsWith("http") &&
+                            !isHlsStream(directUrl, mime)
+                        ) {
                             val bitrate = fmt.optInt("bitrate", fmt.optInt("averageBitrate", 128_000))
                             candidates.add(
                                 AdaptiveCandidate(
-                                    url = directUrl,
+                                    url = normalizeHttpsStreamUrl(directUrl),
                                     mimeType = mime.substringBefore(";").trim(),
                                     bitrateBps = bitrate
                                 )
@@ -283,10 +302,10 @@ class InnerTubeClient(
                             val fmt = formats.optJSONObject(i) ?: continue
                             val directUrl = fmt.optString("url")
                             val mime = fmt.optString("mimeType").ifBlank { "video/mp4" }
-                            if (directUrl.startsWith("http")) {
+                            if (directUrl.startsWith("http") && !isHlsStream(directUrl, mime)) {
                                 candidates.add(
                                     AdaptiveCandidate(
-                                        url = directUrl,
+                                        url = normalizeHttpsStreamUrl(directUrl),
                                         mimeType = mime.substringBefore(";").trim(),
                                         bitrateBps = fmt.optInt("bitrate", 128_000)
                                     )
@@ -296,13 +315,29 @@ class InnerTubeClient(
                     }
                 }
 
-                val selected = pickAdaptiveByQuality(candidates, quality) ?: return@use null
-                ResolvedAudioStream(
-                    url = selected.url,
-                    mimeType = selected.mimeType,
-                    bitrateBps = selected.bitrateBps,
-                    userAgent = userAgent
-                )
+                val selected = pickAdaptiveByQuality(candidates, quality)
+                if (selected != null) {
+                    ResolvedAudioStream(
+                        url = normalizeHttpsStreamUrl(selected.url),
+                        mimeType = selected.mimeType,
+                        bitrateBps = selected.bitrateBps,
+                        userAgent = userAgent,
+                        sourceTag = "innertube:$clientName"
+                    )
+                } else {
+                    val hlsManifest = streamingData.optString("hlsManifestUrl")
+                    if (hlsManifest.startsWith("http")) {
+                        ResolvedAudioStream(
+                            url = normalizeHttpsStreamUrl(hlsManifest),
+                            mimeType = "application/x-mpegURL",
+                            bitrateBps = 128_000,
+                            userAgent = userAgent,
+                            sourceTag = "innertube:$clientName"
+                        )
+                    } else {
+                        null
+                    }
+                }
             }
         }.onFailure {
             Log.w("InnerTubeClient", "$clientName /player failed for $videoId: ${it.message}")
