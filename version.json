@@ -1,6 +1,6 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "apkUrl": "https://github.com/YOUR_GITHUB_USERNAME/SONARA/releases/download/v1.0.0/SONARA-v1.0.0.apk",
-  "changelog": "Initial release of SONARA featuring spatial frosted-glass UI, global catalog streaming, offline downloads, and hardware equalizer."
+  "versionCode": 3,
+  "versionName": "1.0.1",
+  "apkUrl": "https://github.com/cxczv66-design/SONARA-/releases/download/v1.0.1/SONARA-v1.0.1.apk",
+  "changelog": "Refactor build-release.yml workflow triggers"
 }
