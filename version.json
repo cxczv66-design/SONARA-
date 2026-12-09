@@ -1,6 +1,6 @@
 {
-  "versionCode": 4,
-  "versionName": "1.0.2",
-  "apkUrl": "https://github.com/cxczv66-design/SONARA-/releases/download/v1.0.2/SONARA-v1.0.2.apk",
-  "changelog": "Add comment for SONARA v1.0.2 update test"
+  "versionCode": 5,
+  "versionName": "1.0.3",
+  "apkUrl": "https://github.com/cxczv66-design/SONARA-/releases/download/v1.0.3/SONARA-v1.0.3.apk",
+  "changelog": "feat(updater): trigger startup update checks and refine release workflow"
 }
