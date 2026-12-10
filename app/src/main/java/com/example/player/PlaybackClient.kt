@@ -19,6 +19,7 @@ import com.example.data.SonaraCore
 import com.example.data.remote.ResolvedAudioStream
 import com.example.data.remote.isHlsStream
 import com.example.data.remote.normalizeHttpsStreamUrl
+import com.example.data.remote.toExoPlayerMimeType
 import com.example.model.ArtworkUrlHelper
 import com.example.model.RepeatMode
 import com.example.model.TrackItem
@@ -181,10 +182,8 @@ class PlaybackClient(
             // Never allow UI to stay locked on a stale pending ID if an error occurs
             pendingTransitionGuard.clear()
             val currentId = controller?.currentMediaItem?.mediaId
-            val isRecoverable =
-                error.errorCode in 2000..2008 ||
-                    error.errorCode in 3001..3004 ||
-                    error.message?.contains("Source error", ignoreCase = true) == true
+            val isRecoverable = isRecoverablePlaybackError(error)
+            val diagnosticDetail = formatPlaybackFailureDetail(error)
 
             // Let SonaraPlaybackService complete transparent backup stream recovery before surfacing error
             if (isRecoverable && currentId != null && pendingServiceRecoveryMediaId != currentId) {
@@ -198,22 +197,22 @@ class PlaybackClient(
                             it.copy(
                                 isPlaying = false,
                                 isBuffering = false,
-                                playbackError = error.localizedMessage ?: error.errorCodeName
+                                playbackError = diagnosticDetail
                             )
                         }
                     }
                 }
-                Log.w("PlaybackClient", "Transient playback error (${error.errorCodeName}) for $currentId; waiting on service failover")
+                Log.w("PlaybackClient", "Transient playback error ($diagnosticDetail) for $currentId; waiting on service failover")
                 return
             }
 
             pendingServiceRecoveryJob?.cancel()
-            Log.e("PlaybackClient", "Player error: ${error.errorCodeName}", error)
+            Log.e("PlaybackClient", "Player error: $diagnosticDetail (${error.errorCodeName})", error)
             _snapshot.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    playbackError = error.localizedMessage ?: error.errorCodeName
+                    playbackError = diagnosticDetail
                 )
             }
         }
@@ -255,6 +254,19 @@ class PlaybackClient(
                 isBuffering = true,
                 isPlaying = true,
                 playbackError = null
+            )
+        }
+    }
+
+    fun reportDirectPlaybackError(message: String) {
+        pendingServiceRecoveryMediaId = null
+        pendingServiceRecoveryJob?.cancel()
+        pendingTransitionGuard.clear()
+        _snapshot.update {
+            it.copy(
+                isPlaying = false,
+                isBuffering = false,
+                playbackError = message
             )
         }
     }
@@ -470,19 +482,30 @@ class PlaybackClient(
 
         val cachedStream = resolvedStreamProvider(id)
         val isLocal = uri.startsWith("file://") || uri.startsWith("content://")
+        val verifiedHttpsUrl = when {
+            isLocal -> null
+            uri.startsWith("http://", ignoreCase = true) || uri.startsWith("https://", ignoreCase = true) ->
+                normalizeHttpsStreamUrl(uri)
+            cachedStream != null && cachedStream.url.startsWith("http", ignoreCase = true) ->
+                normalizeHttpsStreamUrl(cachedStream.url)
+            else -> null
+        }
+
         val builder = MediaItem.Builder()
             .setMediaId(id)
             .setMediaMetadata(metadataBuilder.build())
 
         if (isLocal) {
             builder.setUri(Uri.parse(uri))
-        } else if (cachedStream != null && isHlsStream(cachedStream.url, cachedStream.mimeType)) {
-            builder
-                .setUri(Uri.parse(normalizeHttpsStreamUrl(cachedStream.url)))
-                .setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (verifiedHttpsUrl != null) {
+            val resolvedMime = toExoPlayerMimeType(cachedStream?.mimeType, verifiedHttpsUrl)
+            builder.setUri(Uri.parse(verifiedHttpsUrl))
+            if (resolvedMime != null) {
+                builder.setMimeType(resolvedMime)
+            }
         } else {
-            // Use sonara:// URI for progressive remote streams so SonaraPlaybackService's ResolvingDataSource
-            // always resolves & refreshes URLs directly—even on lock-screen skips in background.
+            // Lazy fallback URI for un-prefetched queue items later in the list;
+            // SonaraPlaybackService's ResolvingDataSource resolves & Range-verifies on skip.
             builder.setUri(SonaraPlaybackService.buildServiceTrackUri(id))
         }
 

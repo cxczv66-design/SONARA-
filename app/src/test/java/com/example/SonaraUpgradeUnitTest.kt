@@ -1,11 +1,19 @@
 package com.example
 
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
+import com.example.data.remote.InvidiousClient
+import com.example.data.remote.evaluateStreamProbeResponse
 import com.example.data.remote.isHlsStream
+import com.example.data.remote.mergeVerifiedMimeType
 import com.example.data.remote.normalizeHttpsStreamUrl
 import com.example.data.remote.raceFirstNonNull
+import com.example.data.remote.toExoPlayerMimeType
 import com.example.model.ArtworkUrlHelper
 import com.example.model.UserProfile
 import com.example.player.PendingTransitionGuard
+import com.example.player.formatHttpStatusDetail
+import com.example.player.formatThrowableChainDetail
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -13,6 +21,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class SonaraUpgradeUnitTest {
@@ -115,5 +125,107 @@ class SonaraUpgradeUnitTest {
         delay(220L)
         assertNull(guard.pendingMediaId)
         assertTrue(timeoutFired)
+    }
+
+    @Test
+    fun exoPlayerMimeMapping_mapsProgressiveAndHlsFormatsExplicitly() {
+        assertEquals(MimeTypes.AUDIO_MP4, toExoPlayerMimeType("audio/mp4; codecs=\"mp4a.40.2\"", "https://cdn.example/a"))
+        assertEquals(MimeTypes.AUDIO_WEBM, toExoPlayerMimeType("audio/webm; codecs=\"opus\"", "https://cdn.example/b"))
+        assertEquals(MimeTypes.AUDIO_MPEG, toExoPlayerMimeType("audio/mpeg", "https://audius.co/stream"))
+        assertEquals(MimeTypes.APPLICATION_M3U8, toExoPlayerMimeType(null, "https://cdn.example/master.m3u8"))
+        assertEquals(
+            MimeTypes.AUDIO_MP4,
+            toExoPlayerMimeType("application/octet-stream", "https://inv.nadeko.net/latest_version?id=abc&itag=140&local=true")
+        )
+        assertEquals(
+            MimeTypes.AUDIO_WEBM,
+            toExoPlayerMimeType(null, "https://inv.nadeko.net/latest_version?id=abc&itag=251&local=true")
+        )
+        assertEquals("audio/mp4", mergeVerifiedMimeType("application/octet-stream", "audio/mp4; charset=utf-8"))
+    }
+
+    @Test
+    fun streamProbeEvaluation_rejects403HtmlAndJsonAndAcceptsAudio() {
+        val blocked403 = evaluateStreamProbeResponse(
+            httpCode = 403,
+            rawContentType = "text/plain",
+            bodyPreviewBytes = "Forbidden".toByteArray()
+        )
+        assertFalse(blocked403.isPlayable)
+        assertTrue(blocked403.failureReason?.contains("403") == true)
+
+        val htmlChallenge = evaluateStreamProbeResponse(
+            httpCode = 200,
+            rawContentType = "text/html; charset=utf-8",
+            bodyPreviewBytes = "<html><body>Sign in</body></html>".toByteArray()
+        )
+        assertFalse(htmlChallenge.isPlayable)
+
+        val disguisedHtml = evaluateStreamProbeResponse(
+            httpCode = 200,
+            rawContentType = "application/octet-stream",
+            bodyPreviewBytes = "<!DOCTYPE html><html></html>".toByteArray()
+        )
+        assertFalse(disguisedHtml.isPlayable)
+
+        val validAudio = evaluateStreamProbeResponse(
+            httpCode = 206,
+            rawContentType = "audio/mp4",
+            bodyPreviewBytes = byteArrayOf(0, 0, 0, 24, 102, 116, 121, 112)
+        )
+        assertTrue(validAudio.isPlayable)
+        assertEquals("audio/mp4", validAudio.contentType)
+
+        val validHls = evaluateStreamProbeResponse(
+            httpCode = 200,
+            rawContentType = "text/plain",
+            bodyPreviewBytes = "#EXTM3U\n#EXT-X-VERSION:3".toByteArray(),
+            isHlsCandidate = true
+        )
+        assertTrue(validHls.isPlayable)
+    }
+
+    @Test
+    fun invidiousProxiedCandidates_prioritizesLocalTrueProxyBeforeDirectGooglevideo() {
+        val candidates = InvidiousClient.buildInvidiousProxiedCandidates(
+            baseUrl = "https://inv.nadeko.net/",
+            videoId = "dQw4w9WgXcQ",
+            orderedRawCandidates = listOf(
+                InvidiousClient.StreamCandidate(
+                    url = "https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=999&itag=140",
+                    mimeType = "audio/mp4",
+                    bitrateBps = 128_000
+                )
+            ),
+            hlsUrl = null
+        )
+
+        assertTrue(candidates.first().url.startsWith("https://inv.nadeko.net/videoplayback?"))
+        assertTrue(candidates.first().url.contains("local=true"))
+        assertTrue(
+            candidates.any {
+                it.url == "https://inv.nadeko.net/latest_version?id=dQw4w9WgXcQ&itag=140&local=true"
+            }
+        )
+        assertFalse(candidates.last().url.contains("local=true"))
+        assertTrue(candidates.last().url.contains("googlevideo.com"))
+    }
+
+    @Test
+    fun playbackErrorFormatter_unwrapsCausesInsteadOfGenericSourceError() {
+        assertEquals("HTTP 403 from rr1---sn.googlevideo.com", formatHttpStatusDetail(403, "rr1---sn.googlevideo.com"))
+        assertEquals("HTTP 404 from stream", formatHttpStatusDetail(404, null))
+
+        val dnsError = RuntimeException("Source error", UnknownHostException("pipedapi.kavin.rocks"))
+        assertEquals("DNS error (pipedapi.kavin.rocks)", formatThrowableChainDetail(dnsError))
+
+        val timeoutError = RuntimeException("Source error", SocketTimeoutException("Read timed out"))
+        assertEquals("Stream connection timeout", formatThrowableChainDetail(timeoutError))
+
+        val parseError = RuntimeException(
+            "Source error",
+            ParserException.createForMalformedContainer("Invalid moov atom", null)
+        )
+        assertTrue(formatThrowableChainDetail(parseError).contains("Invalid moov atom"))
     }
 }

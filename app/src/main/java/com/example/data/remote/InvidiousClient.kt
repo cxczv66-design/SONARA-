@@ -68,7 +68,7 @@ class InvidiousClient(
         val cleanId = videoId.removePrefix("ytm_").trim()
         if (cleanId.isBlank()) return@withContext null
 
-        val candidates = nextInstances().take(3)
+        val candidates = nextInstances().take(4)
         if (candidates.isEmpty()) return@withContext null
 
         val tasks = candidates.map { baseUrl ->
@@ -154,16 +154,17 @@ class InvidiousClient(
         videoId: String,
         quality: AudioQualityOption
     ): ResolvedAudioStream? {
-        return runCatching {
+        val safeBase = normalizeHttpsStreamUrl(baseUrl).trimEnd('/')
+        val parsed = runCatching {
             val req = Request.Builder()
-                .url("$baseUrl/api/v1/videos/$videoId")
+                .url("$safeBase/api/v1/videos/$videoId?local=true")
                 .header("User-Agent", INVIDIOUS_UA)
                 .get()
                 .build()
             fastClient.executeCancellable(req).use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                if (!body.trimStart().startsWith("{")) return@use null
+                if (!resp.isSuccessful) return@use emptyList<StreamCandidate>() to null
+                val body = resp.body?.string() ?: return@use emptyList<StreamCandidate>() to null
+                if (!body.trimStart().startsWith("{")) return@use emptyList<StreamCandidate>() to null
                 val root = JSONObject(body)
 
                 val adaptive = root.optJSONArray("adaptiveFormats")
@@ -174,7 +175,7 @@ class InvidiousClient(
                         val type = fmt.optString("type")
                         val rawUrl = fmt.optString("url")
                         if (type.startsWith("audio/", ignoreCase = true) && rawUrl.isNotBlank() && !isHlsStream(rawUrl, type)) {
-                            val resolvedUrl = normalizeUrl(baseUrl, rawUrl)
+                            val resolvedUrl = normalizeUrl(safeBase, rawUrl)
                             val bitrate = fmt.optString("bitrate").toIntOrNull()
                                 ?: fmt.optInt("bitrate", 128_000)
                             audioCandidates.add(
@@ -199,7 +200,7 @@ class InvidiousClient(
                             if (rawUrl.isNotBlank() && !isHlsStream(rawUrl, type)) {
                                 audioCandidates.add(
                                     StreamCandidate(
-                                        url = normalizeUrl(baseUrl, rawUrl),
+                                        url = normalizeUrl(safeBase, rawUrl),
                                         mimeType = type.substringBefore(";").trim(),
                                         bitrateBps = 128_000
                                     )
@@ -209,54 +210,74 @@ class InvidiousClient(
                     }
                 }
 
-                val selected = pickByQuality(audioCandidates, quality)
-                if (selected != null) {
-                    ResolvedAudioStream(
-                        url = normalizeHttpsStreamUrl(selected.url),
-                        mimeType = selected.mimeType,
-                        bitrateBps = selected.bitrateBps,
-                        userAgent = INVIDIOUS_UA,
-                        sourceTag = "invidious:$baseUrl"
-                    )
-                } else {
-                    val hlsRaw = root.optString("hlsUrl")
-                    if (hlsRaw.isNotBlank()) {
-                        ResolvedAudioStream(
-                            url = normalizeUrl(baseUrl, hlsRaw),
-                            mimeType = "application/x-mpegURL",
-                            bitrateBps = 128_000,
-                            userAgent = INVIDIOUS_UA,
-                            sourceTag = "invidious:$baseUrl"
-                        )
-                    } else {
-                        null
-                    }
+                val hlsRaw = root.optString("hlsUrl").takeIf { it.isNotBlank() }?.let {
+                    normalizeUrl(safeBase, it)
                 }
+                audioCandidates to hlsRaw
             }
         }.onFailure {
-            Log.d("InvidiousClient", "$baseUrl failed for $videoId: ${it.message}")
-        }.getOrNull()
+            Log.d("InvidiousClient", "$safeBase /videos failed for $videoId: ${it.message}")
+        }.getOrDefault(emptyList<StreamCandidate>() to null)
+
+        val orderedRaw = orderByQuality(parsed.first, quality)
+        val probeCandidates = buildInvidiousProxiedCandidates(
+            baseUrl = safeBase,
+            videoId = videoId,
+            orderedRawCandidates = orderedRaw,
+            hlsUrl = parsed.second
+        )
+
+        for (candidate in probeCandidates.take(5)) {
+            val isHls = isHlsStream(candidate.url, candidate.mimeType)
+            val probe = verifyStreamByteRange(
+                client = fastClient,
+                url = candidate.url,
+                userAgent = INVIDIOUS_UA,
+                isHlsCandidate = isHls
+            )
+            if (probe.isPlayable) {
+                val effectiveMime = if (isHls) {
+                    "application/x-mpegURL"
+                } else {
+                    mergeVerifiedMimeType(candidate.mimeType, probe.contentType)
+                }
+                return ResolvedAudioStream(
+                    url = normalizeHttpsStreamUrl(candidate.url),
+                    mimeType = effectiveMime,
+                    bitrateBps = candidate.bitrateBps,
+                    userAgent = INVIDIOUS_UA,
+                    sourceTag = "invidious:$safeBase"
+                )
+            } else {
+                Log.d(
+                    "InvidiousClient",
+                    "$safeBase stream rejected by Range probe for $videoId: ${probe.failureReason}"
+                )
+            }
+        }
+        return null
     }
 
-    private data class StreamCandidate(
+    internal data class StreamCandidate(
         val url: String,
         val mimeType: String,
         val bitrateBps: Int
     )
 
-    private fun pickByQuality(
+    private fun orderByQuality(
         candidates: List<StreamCandidate>,
         quality: AudioQualityOption
-    ): StreamCandidate? {
-        if (candidates.isEmpty()) return null
+    ): List<StreamCandidate> {
+        if (candidates.isEmpty()) return emptyList()
         val sorted = candidates.sortedBy { it.bitrateBps }
         return when (quality) {
             AudioQualityOption.LOW -> {
-                sorted.lastOrNull { it.bitrateBps <= 75_000 } ?: sorted.first()
+                val preferred = sorted.lastOrNull { it.bitrateBps <= 75_000 } ?: sorted.first()
+                listOf(preferred) + sorted.filter { it !== preferred }
             }
             AudioQualityOption.NORMAL -> {
                 val target = 128_000
-                candidates.minByOrNull { c ->
+                candidates.sortedBy { c ->
                     val diff = abs(c.bitrateBps - target)
                     val mp4Bonus = if (c.mimeType.contains("mp4", true)) -5_000 else 0
                     diff + mp4Bonus
@@ -267,11 +288,12 @@ class InvidiousClient(
                 val bestMp4 = candidates
                     .filter { it.mimeType.contains("mp4", true) }
                     .maxByOrNull { it.bitrateBps }
-                if (bestMp4 != null && bestMp4.bitrateBps >= (maxBitrate * 0.72f)) {
+                val primary = if (bestMp4 != null && bestMp4.bitrateBps >= (maxBitrate * 0.72f)) {
                     bestMp4
                 } else {
                     sorted.last()
                 }
+                listOf(primary) + sorted.reversed().filter { it !== primary }
             }
         }
     }
@@ -344,5 +366,82 @@ class InvidiousClient(
             "https://iv.datura.network",
             "https://invidious.fdn.fr"
         )
+
+        internal fun buildInvidiousProxiedCandidates(
+            baseUrl: String,
+            videoId: String,
+            orderedRawCandidates: List<StreamCandidate>,
+            hlsUrl: String?
+        ): List<StreamCandidate> {
+            val safeBase = normalizeHttpsStreamUrl(baseUrl).trimEnd('/')
+            val encodedId = URLEncoder.encode(videoId, "UTF-8")
+            val out = mutableListOf<StreamCandidate>()
+            val directFallback = mutableListOf<StreamCandidate>()
+
+            fun appendLocalParamIfMissing(url: String): String {
+                return if (url.contains("local=true", ignoreCase = true)) {
+                    url
+                } else {
+                    val sep = if (url.contains("?")) "&" else "?"
+                    "${url}${sep}local=true"
+                }
+            }
+
+            orderedRawCandidates.forEach { c ->
+                val lower = c.url.lowercase()
+                if (lower.contains("googlevideo.com")) {
+                    val query = c.url.substringAfter("?", "")
+                    if (query.isNotBlank()) {
+                        out.add(
+                            c.copy(url = appendLocalParamIfMissing("$safeBase/videoplayback?$query"))
+                        )
+                    }
+                    directFallback.add(c)
+                } else {
+                    val proxied = if (lower.contains("/videoplayback")) {
+                        appendLocalParamIfMissing(c.url)
+                    } else {
+                        c.url
+                    }
+                    out.add(c.copy(url = proxied))
+                }
+            }
+
+            // Direct Invidious proxy stream endpoints bypass 4G PO-Token / googlevideo 403 blocks
+            out.add(
+                StreamCandidate(
+                    url = "$safeBase/latest_version?id=$encodedId&itag=140&local=true",
+                    mimeType = "audio/mp4",
+                    bitrateBps = 128_000
+                )
+            )
+            out.add(
+                StreamCandidate(
+                    url = "$safeBase/latest_version?id=$encodedId&itag=251&local=true",
+                    mimeType = "audio/webm",
+                    bitrateBps = 160_000
+                )
+            )
+            out.add(
+                StreamCandidate(
+                    url = "$safeBase/latest_version?id=$encodedId&itag=18&local=true",
+                    mimeType = "video/mp4",
+                    bitrateBps = 96_000
+                )
+            )
+
+            if (!hlsUrl.isNullOrBlank()) {
+                out.add(
+                    StreamCandidate(
+                        url = normalizeHttpsStreamUrl(hlsUrl),
+                        mimeType = "application/x-mpegURL",
+                        bitrateBps = 128_000
+                    )
+                )
+            }
+
+            out.addAll(directFallback)
+            return out.distinctBy { it.url }
+        }
     }
 }

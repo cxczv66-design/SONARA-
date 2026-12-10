@@ -33,6 +33,7 @@ import com.example.data.SonaraCore
 import com.example.data.remote.ResolvedAudioStream
 import com.example.data.remote.isHlsStream
 import com.example.data.remote.normalizeHttpsStreamUrl
+import com.example.data.remote.toExoPlayerMimeType
 import com.example.data.repository.MusicRepository
 import com.example.model.ArtworkUrlHelper
 import com.example.model.AudioQualityOption
@@ -88,7 +89,9 @@ class SonaraPlaybackService : MediaSessionService() {
         musicRepo = core.musicRepository
 
         val dynamicHttpFactory = DynamicUserAgentHttpDataSourceFactory(
-            urlToUserAgentLookup = { url -> urlToUserAgentMap[url] },
+            urlToUserAgentLookup = { url ->
+                urlToUserAgentMap[url] ?: musicRepo.findCachedUserAgentForUrl(url)
+            },
             activeTrackUaLookup = {
                 activeMediaIdForHeaders?.let { id ->
                     lastResolvedByTrackId[id]?.userAgent
@@ -141,6 +144,7 @@ class SonaraPlaybackService : MediaSessionService() {
                 val resolvedUa = dataSpec.httpRequestHeaders["User-Agent"]?.takeIf { it.isNotBlank() }
                     ?: urlToUserAgentMap[safeUrl]
                     ?: urlToUserAgentMap[uri.toString()]
+                    ?: musicRepo.findCachedUserAgentForUrl(safeUrl)
                     ?: activeMediaIdForHeaders?.let { id ->
                         lastResolvedByTrackId[id]?.userAgent
                             ?: musicRepo.getCachedResolvedStream(id)?.userAgent
@@ -217,7 +221,8 @@ class SonaraPlaybackService : MediaSessionService() {
                 if (mediaId.isBlank()) return
                 activeMediaIdForHeaders = mediaId
 
-                val recoverable = isRecoverableSourceError(error)
+                val recoverable = isRecoverablePlaybackError(error)
+                val diagnosticDetail = formatPlaybackFailureDetail(error)
                 val failedIndex = player.currentMediaItemIndex
                 val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
                 val lastResolved = lastResolvedByTrackId[mediaId]
@@ -244,14 +249,14 @@ class SonaraPlaybackService : MediaSessionService() {
 
                 val nextAttempt = (recoveryAttemptCount[mediaId] ?: 0) + 1
                 if (!recoverable || nextAttempt > MAX_RECOVERY_ATTEMPTS_PER_TRACK || failedIndex == C.INDEX_UNSET) {
-                    broadcastRecoveryFailed(error.localizedMessage ?: error.errorCodeName)
+                    broadcastRecoveryFailed(diagnosticDetail)
                     return
                 }
                 recoveryAttemptCount[mediaId] = nextAttempt
 
                 Log.w(
                     "SonaraPlaybackService",
-                    "Source error (${error.errorCodeName}) for $mediaId (attempt $nextAttempt); resolving backup stream"
+                    "Playback error ($diagnosticDetail) for $mediaId (attempt $nextAttempt); resolving backup stream"
                 )
 
                 serviceScope.launch {
@@ -265,7 +270,11 @@ class SonaraPlaybackService : MediaSessionService() {
                             return@withContext
                         }
                         if (backup == null) {
-                            broadcastRecoveryFailed(error.localizedMessage ?: error.errorCodeName)
+                            val resolveErr = musicRepo.getLastResolutionFailureDetail(mediaId)
+                            broadcastRecoveryFailed(
+                                if (!resolveErr.isNullOrBlank()) "$diagnosticDetail • $resolveErr"
+                                else diagnosticDetail
+                            )
                             return@withContext
                         }
 
@@ -284,20 +293,16 @@ class SonaraPlaybackService : MediaSessionService() {
 
                         val targetIdx = player.currentMediaItemIndex
                         if (targetIdx == C.INDEX_UNSET) return@withContext
-                        val updatedItem = if (isHlsStream(safeUrl, recorded.mimeType)) {
-                            activeNow.buildUpon()
-                                .setUri(Uri.parse(safeUrl))
-                                .setMimeType(MimeTypes.APPLICATION_M3U8)
-                                .build()
-                        } else if (!safeUrl.startsWith("http", ignoreCase = true)) {
+                        val updatedItem = if (!safeUrl.startsWith("http", ignoreCase = true)) {
                             activeNow.buildUpon()
                                 .setUri(Uri.parse(safeUrl))
                                 .setMimeType(null)
                                 .build()
                         } else {
+                            val explicitMime = toExoPlayerMimeType(recorded.mimeType, safeUrl)
                             activeNow.buildUpon()
-                                .setUri(buildServiceTrackUri(mediaId))
-                                .setMimeType(null)
+                                .setUri(Uri.parse(safeUrl))
+                                .setMimeType(explicitMime)
                                 .build()
                         }
                         player.replaceMediaItem(targetIdx, updatedItem)
@@ -331,12 +336,6 @@ class SonaraPlaybackService : MediaSessionService() {
             .setSessionActivity(sessionActivityPendingIntent)
             .setCallback(SonaraSessionCallback())
             .build()
-    }
-
-    private fun isRecoverableSourceError(error: PlaybackException): Boolean {
-        val code = error.errorCode
-        if (code in 2000..2008 || code in 3001..3004) return true
-        return error.message?.contains("Source error", ignoreCase = true) == true
     }
 
     private fun broadcastRecoveryFailed(message: String) {
@@ -419,18 +418,39 @@ class SonaraPlaybackService : MediaSessionService() {
 
                 if (cachedStream != null && cachedStream.url.startsWith("http", ignoreCase = true)) {
                     val safeUrl = normalizeHttpsStreamUrl(cachedStream.url)
+                    trimUrlMapIfNeeded()
                     urlToUserAgentMap[safeUrl] = cachedStream.userAgent ?: DEFAULT_USER_AGENT
                     lastResolvedByTrackId[item.mediaId] = cachedStream.copy(url = safeUrl)
                 }
 
+                val existingLocal = item.localConfiguration
                 val withUri = when {
-                    cachedStream != null && isHlsStream(cachedStream.url, cachedStream.mimeType) -> {
+                    existingLocal != null -> {
+                        val rawUri = existingLocal.uri.toString()
+                        if (rawUri.startsWith("http", ignoreCase = true)) {
+                            val safeUrl = normalizeHttpsStreamUrl(rawUri)
+                            val explicitMime = existingLocal.mimeType
+                                ?: toExoPlayerMimeType(cachedStream?.mimeType, safeUrl)
+                            if (safeUrl != rawUri || explicitMime != existingLocal.mimeType) {
+                                item.buildUpon()
+                                    .setUri(Uri.parse(safeUrl))
+                                    .setMimeType(explicitMime)
+                                    .build()
+                            } else {
+                                item
+                            }
+                        } else {
+                            item
+                        }
+                    }
+                    cachedStream != null && cachedStream.url.startsWith("http", ignoreCase = true) -> {
+                        val safeUrl = normalizeHttpsStreamUrl(cachedStream.url)
+                        val explicitMime = toExoPlayerMimeType(cachedStream.mimeType, safeUrl)
                         item.buildUpon()
-                            .setUri(Uri.parse(normalizeHttpsStreamUrl(cachedStream.url)))
-                            .setMimeType(MimeTypes.APPLICATION_M3U8)
+                            .setUri(Uri.parse(safeUrl))
+                            .setMimeType(explicitMime)
                             .build()
                     }
-                    item.localConfiguration != null -> item
                     item.requestMetadata.mediaUri != null -> item.buildUpon()
                         .setUri(item.requestMetadata.mediaUri)
                         .build()

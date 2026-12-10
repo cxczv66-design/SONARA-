@@ -877,18 +877,25 @@ class SonaraViewModel(application: Application) : AndroidViewModel(application) 
 
         val activeQuality = userPreferences.value.audioQuality
         viewModelScope.launch {
-            // Pre-warm active track + next 2 queue tracks; remaining tracks resolve lazily
-            // via SonaraPlaybackService's ResolvingDataSource when played or skipped from lock screen.
+            // Pre-warm next 2 queue tracks in background; resolve & Range-verify startTrack immediately.
             val nextUp = tracks.drop(safeStart + 1).take(2)
             musicRepo.prefetchStreams(nextUp, activeQuality)
-            val startUri = musicRepo.resolvePlayableUri(startTrack, quality = activeQuality)
+            val startStream = musicRepo.resolvePlayableAudio(startTrack.id, startTrack, quality = activeQuality)
+            if (startStream == null) {
+                val detail = musicRepo.getLastResolutionFailureDetail(startTrack.id)
+                    ?: "No verified audio stream available"
+                playbackClient.reportDirectPlaybackError(
+                    "Unable to play \"${startTrack.title}\": $detail"
+                )
+                return@launch
+            }
             val paired = tracks.mapIndexed { idx, track ->
-                val uri = if (idx == safeStart) {
-                    startUri
-                } else {
-                    track.localFilePath?.takeIf {
-                        it.startsWith("content://") || it.startsWith("file://")
-                    } ?: ""
+                val uri = when {
+                    idx == safeStart -> startStream.url
+                    !track.localFilePath.isNullOrBlank() &&
+                        (track.localFilePath.startsWith("content://") || track.localFilePath.startsWith("file://")) ->
+                        track.localFilePath
+                    else -> musicRepo.getCachedResolvedStream(track.id, activeQuality)?.url.orEmpty()
                 }
                 track to uri
             }

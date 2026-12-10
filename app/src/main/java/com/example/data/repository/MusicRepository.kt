@@ -24,8 +24,11 @@ import com.example.data.remote.PipedInstanceManager
 import com.example.data.remote.PipedSearchItemDto
 import com.example.data.remote.ResolvedAudioStream
 import com.example.data.remote.executeCancellable
+import com.example.data.remote.isHlsStream
+import com.example.data.remote.mergeVerifiedMimeType
 import com.example.data.remote.normalizeHttpsStreamUrl
 import com.example.data.remote.raceFirstNonNull
+import com.example.data.remote.verifyStreamByteRange
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
@@ -88,6 +91,7 @@ class MusicRepository(
 
     // Shared in-memory caches used by both ViewModel and background SonaraPlaybackService / WorkManager
     private val streamCache = ConcurrentHashMap<String, ResolvedAudioStream>()
+    private val lastResolutionErrors = ConcurrentHashMap<String, String>()
     private val artworkBytesCache = ConcurrentHashMap<String, ByteArray>()
     private val knownTracks = ConcurrentHashMap<String, TrackItem>().apply {
         SonaraSampleCatalog.allTracks.forEach { put(it.id, it) }
@@ -143,6 +147,15 @@ class MusicRepository(
             .mapNotNull { q -> streamCache[streamCacheKey(trackId, q)] }
             .firstOrNull { (now - it.fetchedAtMs) < STREAM_CACHE_TTL_MS }
     }
+
+    fun findCachedUserAgentForUrl(url: String): String? {
+        val normalized = normalizeHttpsStreamUrl(url)
+        return streamCache.values.firstOrNull {
+            normalizeHttpsStreamUrl(it.url) == normalized
+        }?.userAgent
+    }
+
+    fun getLastResolutionFailureDetail(trackId: String): String? = lastResolutionErrors[trackId]
 
     fun reportStreamPlaybackFailure(trackId: String, failedStream: ResolvedAudioStream?) {
         invalidateStreamCache(trackId)
@@ -713,9 +726,7 @@ class MusicRepository(
         forceRefresh: Boolean = false
     ): String {
         registerKnownTracks(listOf(track))
-        return resolvePlayableAudio(track.id, track, quality, forceRefresh)?.url
-            ?: track.streamUrl?.let { normalizeHttpsStreamUrl(it) }
-            ?: hostManager.buildStreamUrl(track.id)
+        return resolvePlayableAudio(track.id, track, quality, forceRefresh)?.url.orEmpty()
     }
 
     suspend fun resolvePlayableAudio(
@@ -731,6 +742,7 @@ class MusicRepository(
         if (downloaded != null && downloaded.status == DownloadStatus.COMPLETED.name) {
             val filePath = downloaded.localFilePath
             if (!filePath.isNullOrBlank() && File(filePath).exists()) {
+                lastResolutionErrors.remove(trackId)
                 return@withContext ResolvedAudioStream(
                     url = File(filePath).toURI().toString(),
                     mimeType = "audio/mp4",
@@ -744,6 +756,7 @@ class MusicRepository(
         val localPath = track?.localFilePath
         if (!localPath.isNullOrBlank()) {
             if (localPath.startsWith("content://") || localPath.startsWith("file://")) {
+                lastResolutionErrors.remove(trackId)
                 return@withContext ResolvedAudioStream(
                     url = localPath,
                     mimeType = "audio/*",
@@ -753,6 +766,7 @@ class MusicRepository(
             }
             val file = File(localPath)
             if (file.exists()) {
+                lastResolutionErrors.remove(trackId)
                 return@withContext ResolvedAudioStream(
                     url = file.toURI().toString(),
                     mimeType = "audio/*",
@@ -762,12 +776,27 @@ class MusicRepository(
             }
         }
 
-        // 3. In-memory TTL Cache Check (avoids unnecessary network requests)
+        // 3. In-memory TTL Cache Check (re-probes entries older than 60s on network change / token expiry)
         val cacheKey = streamCacheKey(trackId, quality)
         if (!forceRefresh) {
             val cached = streamCache[cacheKey]
-            if (cached != null && (System.currentTimeMillis() - cached.fetchedAtMs) < STREAM_CACHE_TTL_MS) {
-                return@withContext cached
+            val ageMs = if (cached != null) System.currentTimeMillis() - cached.fetchedAtMs else Long.MAX_VALUE
+            if (cached != null && ageMs < STREAM_CACHE_TTL_MS) {
+                if (ageMs < RECENTLY_VERIFIED_CACHE_MS || !cached.url.startsWith("https://", ignoreCase = true)) {
+                    lastResolutionErrors.remove(trackId)
+                    return@withContext cached
+                }
+                val probe = verifyStreamByteRange(
+                    client = fastProbeClient,
+                    url = cached.url,
+                    userAgent = cached.userAgent ?: AUDIUS_USER_AGENT,
+                    isHlsCandidate = isHlsStream(cached.url, cached.mimeType)
+                )
+                if (probe.isPlayable) {
+                    lastResolutionErrors.remove(trackId)
+                    return@withContext cached
+                }
+                invalidateStreamCache(trackId)
             }
         } else {
             invalidateStreamCache(trackId)
@@ -804,30 +833,47 @@ class MusicRepository(
                 }
             }
         } else {
-            // 4C. Audius Track ID
+            // 4C. Audius Track ID (must pass Range: bytes=0-1023 audio check)
             if (!forceRefresh) {
                 val directUrl = track?.streamUrl?.takeIf { it.startsWith("http") }
                     ?.let { normalizeHttpsStreamUrl(it) }
-                    ?: hostManager.buildStreamUrl(trackId)
-                resolved = ResolvedAudioStream(
+                    ?: normalizeHttpsStreamUrl(hostManager.buildStreamUrl(trackId))
+                val probe = verifyStreamByteRange(
+                    client = fastProbeClient,
                     url = directUrl,
-                    mimeType = "audio/mpeg",
-                    bitrateBps = 192_000,
-                    userAgent = "SONARA/1.0 Android",
-                    sourceTag = "audius:${hostManager.currentHost}"
+                    userAgent = AUDIUS_USER_AGENT
                 )
-            } else {
+                if (probe.isPlayable) {
+                    resolved = ResolvedAudioStream(
+                        url = directUrl,
+                        mimeType = mergeVerifiedMimeType("audio/mpeg", probe.contentType),
+                        bitrateBps = 192_000,
+                        userAgent = AUDIUS_USER_AGENT,
+                        sourceTag = "audius:${hostManager.currentHost}"
+                    )
+                } else {
+                    probe.failureReason?.let { lastResolutionErrors[trackId] = "Audius: $it" }
+                }
+            }
+            if (resolved == null) {
                 val rotatedApi = runCatching { hostManager.rotateHostAndGetApi() }.getOrNull()
                 if (rotatedApi != null) {
-                    val rotatedUrl = hostManager.buildStreamUrl(trackId)
-                    if (isStreamReachable(rotatedUrl)) {
+                    val rotatedUrl = normalizeHttpsStreamUrl(hostManager.buildStreamUrl(trackId))
+                    val probe = verifyStreamByteRange(
+                        client = fastProbeClient,
+                        url = rotatedUrl,
+                        userAgent = AUDIUS_USER_AGENT
+                    )
+                    if (probe.isPlayable) {
                         resolved = ResolvedAudioStream(
                             url = rotatedUrl,
-                            mimeType = "audio/mpeg",
+                            mimeType = mergeVerifiedMimeType("audio/mpeg", probe.contentType),
                             bitrateBps = 192_000,
-                            userAgent = "SONARA/1.0 Android",
+                            userAgent = AUDIUS_USER_AGENT,
                             sourceTag = "audius:${hostManager.currentHost}"
                         )
+                    } else {
+                        probe.failureReason?.let { lastResolutionErrors[trackId] = "Audius: $it" }
                     }
                 }
                 if (resolved == null && track != null) {
@@ -845,7 +891,13 @@ class MusicRepository(
             }
         }
         if (normalizedResolved != null && normalizedResolved.url.startsWith("https://")) {
+            lastResolutionErrors.remove(trackId)
             streamCache[cacheKey] = normalizedResolved
+        } else if (normalizedResolved == null) {
+            lastResolutionErrors.putIfAbsent(
+                trackId,
+                "All audio sources failed Range verification (403/blocked or offline)"
+            )
         }
         normalizedResolved
     }
@@ -939,20 +991,6 @@ class MusicRepository(
             .build()
     }
 
-    private fun isStreamReachable(url: String): Boolean {
-        return runCatching {
-            val req = Request.Builder()
-                .url(url)
-                .header("Range", "bytes=0-63")
-                .header("User-Agent", "SONARA/1.0 Android")
-                .get()
-                .build()
-            fastProbeClient.newCall(req).execute().use { resp ->
-                resp.isSuccessful || resp.code == 206
-            }
-        }.getOrDefault(false)
-    }
-
     private suspend fun resolveViaAudiusFallback(title: String, artist: String): ResolvedAudioStream? {
         val cleanTitle = title
             .replace(Regex("\\([^)]*\\)|\\[[^]]*]"), " ")
@@ -983,12 +1021,17 @@ class MusicRepository(
                 .orEmpty()
             for (match in matches.take(3)) {
                 val url = normalizeHttpsStreamUrl(hostManager.buildStreamUrl(match.id))
-                if (isStreamReachable(url)) {
+                val probe = verifyStreamByteRange(
+                    client = fastProbeClient,
+                    url = url,
+                    userAgent = AUDIUS_USER_AGENT
+                )
+                if (probe.isPlayable) {
                     return ResolvedAudioStream(
                         url = url,
-                        mimeType = "audio/mpeg",
+                        mimeType = mergeVerifiedMimeType("audio/mpeg", probe.contentType),
                         bitrateBps = 192_000,
-                        userAgent = "SONARA/1.0 Android",
+                        userAgent = AUDIUS_USER_AGENT,
                         sourceTag = "audius:${hostManager.currentHost}"
                     )
                 }
@@ -1307,5 +1350,7 @@ class MusicRepository(
 
     companion object {
         private const val STREAM_CACHE_TTL_MS = 3L * 60L * 60L * 1000L + 30L * 60L * 1000L // 3.5 hours
+        private const val RECENTLY_VERIFIED_CACHE_MS = 60_000L
+        private const val AUDIUS_USER_AGENT = "SONARA/1.0 Android"
     }
 }

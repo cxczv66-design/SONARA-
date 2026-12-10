@@ -315,29 +315,49 @@ class InnerTubeClient(
                     }
                 }
 
-                val selected = pickAdaptiveByQuality(candidates, quality)
-                if (selected != null) {
-                    ResolvedAudioStream(
-                        url = normalizeHttpsStreamUrl(selected.url),
-                        mimeType = selected.mimeType,
-                        bitrateBps = selected.bitrateBps,
-                        userAgent = userAgent,
-                        sourceTag = "innertube:$clientName"
-                    )
-                } else {
+                val orderedCandidates = orderAdaptiveByQuality(candidates, quality)
+                val probeList = buildList {
+                    orderedCandidates.take(3).forEach { add(it to false) }
                     val hlsManifest = streamingData.optString("hlsManifestUrl")
                     if (hlsManifest.startsWith("http")) {
-                        ResolvedAudioStream(
-                            url = normalizeHttpsStreamUrl(hlsManifest),
-                            mimeType = "application/x-mpegURL",
-                            bitrateBps = 128_000,
+                        add(
+                            AdaptiveCandidate(
+                                url = normalizeHttpsStreamUrl(hlsManifest),
+                                mimeType = "application/x-mpegURL",
+                                bitrateBps = 128_000
+                            ) to true
+                        )
+                    }
+                }
+
+                for ((candidate, isHls) in probeList) {
+                    val probe = verifyStreamByteRange(
+                        client = racingOkHttpClient,
+                        url = candidate.url,
+                        userAgent = userAgent,
+                        isHlsCandidate = isHls
+                    )
+                    if (probe.isPlayable) {
+                        val effectiveMime = if (isHls) {
+                            "application/x-mpegURL"
+                        } else {
+                            mergeVerifiedMimeType(candidate.mimeType, probe.contentType)
+                        }
+                        return@use ResolvedAudioStream(
+                            url = normalizeHttpsStreamUrl(candidate.url),
+                            mimeType = effectiveMime,
+                            bitrateBps = candidate.bitrateBps,
                             userAgent = userAgent,
                             sourceTag = "innertube:$clientName"
                         )
                     } else {
-                        null
+                        Log.d(
+                            "InnerTubeClient",
+                            "$clientName stream rejected by Range probe for $videoId: ${probe.failureReason}"
+                        )
                     }
                 }
+                null
             }
         }.onFailure {
             Log.w("InnerTubeClient", "$clientName /player failed for $videoId: ${it.message}")
@@ -350,19 +370,20 @@ class InnerTubeClient(
         val bitrateBps: Int
     )
 
-    private fun pickAdaptiveByQuality(
+    private fun orderAdaptiveByQuality(
         candidates: List<AdaptiveCandidate>,
         quality: AudioQualityOption
-    ): AdaptiveCandidate? {
-        if (candidates.isEmpty()) return null
+    ): List<AdaptiveCandidate> {
+        if (candidates.isEmpty()) return emptyList()
         val sorted = candidates.sortedBy { it.bitrateBps }
         return when (quality) {
             AudioQualityOption.LOW -> {
-                sorted.lastOrNull { it.bitrateBps <= 75_000 } ?: sorted.first()
+                val preferred = sorted.lastOrNull { it.bitrateBps <= 75_000 } ?: sorted.first()
+                listOf(preferred) + sorted.filter { it !== preferred }
             }
             AudioQualityOption.NORMAL -> {
                 val target = 128_000
-                candidates.minByOrNull { c ->
+                candidates.sortedBy { c ->
                     val diff = kotlin.math.abs(c.bitrateBps - target)
                     val mp4Bonus = if (c.mimeType.contains("mp4", true)) -5_000 else 0
                     diff + mp4Bonus
@@ -373,11 +394,13 @@ class InnerTubeClient(
                 val bestMp4 = candidates
                     .filter { it.mimeType.contains("mp4", true) }
                     .maxByOrNull { it.bitrateBps }
-                if (bestMp4 != null && bestMp4.bitrateBps >= (maxBitrate * 0.72f)) {
+                val primary = if (bestMp4 != null && bestMp4.bitrateBps >= (maxBitrate * 0.72f)) {
                     bestMp4
                 } else {
                     sorted.last()
                 }
+                val rest = sorted.reversed().filter { it !== primary }
+                listOf(primary) + rest
             }
         }
     }

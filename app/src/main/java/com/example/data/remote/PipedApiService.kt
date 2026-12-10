@@ -162,13 +162,14 @@ class PipedInstanceManager(
         val cleanId = videoId.removePrefix("ytm_").trim()
         if (cleanId.isBlank()) return@withContext null
 
-        val candidatesBaseUrls = healthyCandidateUrls(limit = 3)
+        val candidatesBaseUrls = healthyCandidateUrls(limit = 4)
         if (candidatesBaseUrls.isEmpty()) return@withContext null
 
         val tasks = candidatesBaseUrls.map { rawBase ->
             suspend {
                 try {
-                    val baseSlash = rawBase.trimEnd('/') + "/"
+                    val baseTrimmed = rawBase.trimEnd('/')
+                    val baseSlash = "$baseTrimmed/"
                     val api = createServiceForBase(baseSlash)
                     val streams = api.getStreams(cleanId)
                     val candidates = streams.audioStreams
@@ -176,34 +177,64 @@ class PipedInstanceManager(
                         .filter { stream ->
                             val url = stream.url.orEmpty()
                             val mime = stream.mimeType.orEmpty().lowercase()
-                            url.startsWith("http") &&
+                            (url.startsWith("http") || url.startsWith("/")) &&
                                 stream.videoOnly != true &&
                                 mime.startsWith("audio/") &&
                                 !isHlsStream(url, mime)
                         }
-                    val chosen = selectBestPipedStream(candidates, quality)
-                    if (chosen != null && !chosen.url.isNullOrBlank()) {
-                        markSuccess(rawBase)
-                        ResolvedAudioStream(
-                            url = normalizeHttpsStreamUrl(chosen.url),
-                            mimeType = chosen.mimeType ?: "audio/mp4",
-                            bitrateBps = chosen.bitrate ?: 128_000,
-                            userAgent = PIPED_UA,
-                            sourceTag = "piped:$rawBase"
-                        )
-                    } else if (!streams.hls.isNullOrBlank() && streams.hls.startsWith("http")) {
-                        markSuccess(rawBase)
-                        ResolvedAudioStream(
-                            url = normalizeHttpsStreamUrl(streams.hls),
-                            mimeType = "application/x-mpegURL",
-                            bitrateBps = 128_000,
-                            userAgent = PIPED_UA,
-                            sourceTag = "piped:$rawBase"
-                        )
-                    } else {
-                        failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
-                        null
+                    val ordered = orderPipedStreamsByQuality(candidates, quality)
+                    val probeTargets = buildList {
+                        ordered.take(3).forEach { dto ->
+                            val rawUrl = dto.url.orEmpty()
+                            val absUrl = if (rawUrl.startsWith("/")) "$baseTrimmed$rawUrl" else rawUrl
+                            add(
+                                Triple(
+                                    normalizeHttpsStreamUrl(absUrl),
+                                    dto.mimeType ?: "audio/mp4",
+                                    dto.bitrate ?: 128_000
+                                ) to false
+                            )
+                        }
+                        val hlsRaw = streams.hls.orEmpty()
+                        if (hlsRaw.startsWith("http") || hlsRaw.startsWith("/")) {
+                            val absHls = if (hlsRaw.startsWith("/")) "$baseTrimmed$hlsRaw" else hlsRaw
+                            add(
+                                Triple(
+                                    normalizeHttpsStreamUrl(absHls),
+                                    "application/x-mpegURL",
+                                    128_000
+                                ) to true
+                            )
+                        }
                     }
+
+                    var verified: ResolvedAudioStream? = null
+                    for ((target, isHls) in probeTargets) {
+                        val (url, rawMime, bitrate) = target
+                        val probe = verifyStreamByteRange(
+                            client = fastClient,
+                            url = url,
+                            userAgent = PIPED_UA,
+                            isHlsCandidate = isHls
+                        )
+                        if (probe.isPlayable) {
+                            markSuccess(rawBase)
+                            verified = ResolvedAudioStream(
+                                url = url,
+                                mimeType = if (isHls) "application/x-mpegURL" else mergeVerifiedMimeType(rawMime, probe.contentType),
+                                bitrateBps = bitrate,
+                                userAgent = PIPED_UA,
+                                sourceTag = "piped:$rawBase"
+                            )
+                            break
+                        } else {
+                            Log.d("PipedInstanceManager", "Piped stream rejected by Range probe on $rawBase: ${probe.failureReason}")
+                        }
+                    }
+                    if (verified == null) {
+                        failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
+                    }
+                    verified
                 } catch (e: Exception) {
                     failedUntilMs[rawBase] = System.currentTimeMillis() + INSTANCE_COOLDOWN_MS
                     Log.d("PipedInstanceManager", "Piped race $rawBase failed: ${e.message}")
@@ -236,19 +267,21 @@ class PipedInstanceManager(
         withFailover { api -> api.getPlaylist(cleanId) }
     }
 
-    private fun selectBestPipedStream(
+    private fun orderPipedStreamsByQuality(
         streams: List<PipedAudioStreamDto>,
         quality: AudioQualityOption
-    ): PipedAudioStreamDto? {
+    ): List<PipedAudioStreamDto> {
+        if (streams.isEmpty()) return emptyList()
         val sortedByBitrate = streams.sortedBy { it.bitrate ?: 0 }
         return when (quality) {
             AudioQualityOption.LOW -> {
-                sortedByBitrate.lastOrNull { (it.bitrate ?: 0) <= 75_000 }
-                    ?: sortedByBitrate.firstOrNull()
+                val preferred = sortedByBitrate.lastOrNull { (it.bitrate ?: 0) <= 75_000 }
+                    ?: sortedByBitrate.first()
+                listOf(preferred) + sortedByBitrate.filter { it !== preferred }
             }
             AudioQualityOption.NORMAL -> {
                 val target = 128_000
-                streams.minByOrNull { stream ->
+                streams.sortedBy { stream ->
                     val diff = abs((stream.bitrate ?: target) - target)
                     val m4aBonus = if (stream.mimeType?.contains("mp4", true) == true) -5_000 else 0
                     diff + m4aBonus
@@ -259,11 +292,12 @@ class PipedInstanceManager(
                 val bestM4a = streams
                     .filter { it.mimeType?.contains("mp4", true) == true }
                     .maxByOrNull { it.bitrate ?: 0 }
-                if (bestM4a != null && (bestM4a.bitrate ?: 0) >= (maxBitrate * 0.72f)) {
+                val primary = if (bestM4a != null && (bestM4a.bitrate ?: 0) >= (maxBitrate * 0.72f)) {
                     bestM4a
                 } else {
-                    sortedByBitrate.lastOrNull()
+                    sortedByBitrate.last()
                 }
+                listOf(primary) + sortedByBitrate.reversed().filter { it !== primary }
             }
         }
     }
