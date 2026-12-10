@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.4",
-  "apkUrl": "https://github.com/cxczv66-design/SONARA-/releases/download/v1.0.4/SONARA-v1.0.4.apk",
-  "changelog": "refactor(auth): remove deprecated SonaraAuthManager implementation"
+  "versionCode": 8,
+  "versionName": "1.0.5",
+  "apkUrl": "https://github.com/cxczv66-design/SONARA-/releases/download/v1.0.5/SONARA-v1.0.5.apk",
+  "changelog": "refactor(remote): improve audio stream resolution and verification"
 }
